@@ -12,3 +12,8 @@
 .env
 .env.*
 !.env.example
+
+# Local agent tooling
+/infra/agents/.venv/
+/infra/agents/.runs/
+/infra/agents/**/__pycache__/
