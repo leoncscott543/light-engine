@@ -104,6 +104,8 @@ def create_package(target, binary, output_dir):
         write(
             folder / "START-HERE.txt",
             f"Light Engine mock lab preview\n\n{how_to_open}\n\n"
+            "The lab uses mock simulation data and synthetic workloads.\n"
+            "Timings describe the preview only. No kernel or runtime baseline exists.\n\n"
             "Choose Let there be light to enter the lab.\n"
             "Press 4 for Benchmarks, then r to run the selected benchmark.\n"
             "Press q to quit.\n",

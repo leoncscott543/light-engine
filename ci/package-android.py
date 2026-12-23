@@ -101,7 +101,8 @@ Use Termux's private home directory for the extracted files. Press Enter at
 or landscape orientation makes more lab controls visible.
 
 Run `sh ~/{name}/run.sh --smoke-bench` to execute the mock benchmark check.
-The separate `light_engine` binary is the original command-line simulator.
+The separate `light_engine` binary is a command-line scaffold. The preview uses
+mock data throughout and provides no kernel or runtime performance baseline.
 """
         zip_entry(archive, f"{name}/README.md", instructions.encode())
     pending.replace(destination)

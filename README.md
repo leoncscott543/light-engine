@@ -1,9 +1,19 @@
-
 # Light Engine
 
-Light Engine is a product for exploring physical simulation. The current
-checkout provides a terminal laboratory and an experimental Rust kernel
-scaffold for SIMD-oriented, structure-preserving particle simulation.
+> **Lab prototype with mock data**
+>
+> Every simulation view in the terminal, web, and mobile previews uses mock
+> data. The benchmark controls run synthetic workloads. The physics kernel
+> has not been implemented, and there is no kernel or runtime performance baseline.
+
+The lab came first so we could try out the testing workflow before writing
+the kernel. You can step through a sample session, inspect a particle, trace
+a value to its source, and run a benchmark from the same interface.
+
+Some numbers describe the running prototype itself. For example, the time
+spent drawing a frame or running a mock workload is measured on the host.
+Those timings tell you how the preview behaved. They cannot establish solver
+speed, numerical accuracy, or conservation of energy.
 
 The [API guide](docs/API_ARCHITECTURE.md) describes how the dashboard,
 runtime, and peer clients share simulation and benchmark state.
@@ -12,16 +22,6 @@ See [platform compatibility](docs/PLATFORM_COMPATIBILITY.md) for native builds,
 container runs, mobile SDK lanes, and target-specific verification evidence.
 The [deployment test guide](docs/DEPLOYMENT_TEST.md) covers the browser preview,
 download packages, and first-run steps.
-
-## Alpha Focus
-
-The first phase is intentionally narrow:
-
-- Multivector-valued particle state initially using grades 0 through 2
-- Spatially ordered AoSoA storage for cache locality and SIMD execution
-- Hamiltonian evolution on a defined symplectic state space
-- Energy, momentum, determinism, and numerical-stability validation
-- Headless and cross-platform development on Linux, macOS, and Windows
 
 ## Build
 
@@ -32,26 +32,25 @@ cargo check --workspace --locked
 cargo test --workspace --locked
 ```
 
-## Current Status
+## What runs today
 
-This is a scaffold, not a validated simulation kernel. The kernel library is a
-placeholder. The `light` terminal dashboard provides Overview, Simulation,
-Particles, Benchmarks, Processes, Logs, and Telemetry tabs with per-field data
-provenance, six palettes, persistent scroll positions, and independent snapshot
-and render rates. Simulation quantities are explicitly synthetic mock data.
-Passing build checks does not establish numerical accuracy or SIMD performance.
+The terminal dashboard includes Overview, Simulation, Particles, Benchmarks,
+Processes, Logs, and Telemetry (Data in compact layouts). Each view uses the
+shared client contracts. The
+[lab guide](docs/TUI_LABORATORY.md) explains how to distinguish synthetic
+values from measurements of the application.
 
-The workspace separates shared interfaces (`light_contracts`), mock simulation
-and workloads (`light_mock`), simulation execution (`light_runtime`), benchmark
-execution (`light_bench`), and the dashboard (`light_tui`). Simulation and
-benchmarking have independent client interfaces. Benchmarks run on a dedicated worker with cancellation and reported
-workload failures; the built-in kernel benchmark registry is still empty.
+The mock provider (`light_mock`) supplies simulation data and benchmark
+workloads. The simulation and benchmark workers (`light_runtime` and
+`light_bench`) run independently. The dashboard (`light_tui`) sends commands
+and reads observations through `light_contracts`. The built-in kernel
+benchmark registry is empty.
 
 ## Open Light
 
 Run the `light` binary in a terminal, or open the packaged console executable
 (`light.exe` on Windows). Select **Let there be light** to open the lab with a
-paused sample session. The launch visual responds to the arrow keys.
+paused mock session. The launch visual responds to the arrow keys.
 
 ```sh
 cargo run --locked -p light_tui --bin light
@@ -93,8 +92,8 @@ the Particles tab is visible; actual throughput depends on query completion.
   `{`/`}`: iterations per sample.
 - Logs: `f`: follow; `v`: minimum level; `c`: clear.
 
-Tabs and displayed controls also support mouse clicks. Reported simulation
-invariants and performance are synthetic, not measurements of a physics kernel.
+Tabs and displayed controls also support mouse clicks. The simulation
+invariants and throughput values come from the mock provider.
 See the [laboratory dashboard guide](docs/TUI_LABORATORY.md) for evidence
 semantics, timing definitions, compact layouts, and reproducible visual review.
 

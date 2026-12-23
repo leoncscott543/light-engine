@@ -1,9 +1,12 @@
 # Light laboratory dashboard
 
-The dashboard is an observation and control surface for the experimental Light
-workspace. Its simulation adapter currently produces synthetic data. Real query
-execution timings, benchmark worker state, and UI timings coexist with those
-synthetic quantities, and the interface identifies their evidence separately.
+**This dashboard previews the testing workflow using mock data.** Every
+particle, simulated invariant, and simulation throughput value comes from a
+synthetic session. The benchmark list contains stand-in workloads.
+
+The lab measures its own frame times, query durations, and benchmark runs.
+A measured duration tells you how long the prototype took to do that work.
+It establishes no performance baseline for the physics kernel or runtime.
 
 ## Launch and controls
 

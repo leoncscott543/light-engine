@@ -1,9 +1,13 @@
 # Light deployment test
 
-The terminal app opens the existing launcher and paused mock laboratory. The
-browser app has a touch-friendly launcher and lab that consume the same Rust
-client contracts. The HTTP host assembles the mock simulation and benchmark
-providers. Browser benchmark times describe the machine running the HTTP host.
+**All previews use mock simulation data and synthetic benchmark workloads.**
+The following checks exercise installation, input, display, and the lab workflow.
+The physics kernel is still a scaffold. No kernel or runtime baseline has been
+established.
+
+The terminal opens a paused mock session. The browser uses the same Rust
+client contracts through an HTTP host. Browser benchmark timings measure the
+mock workload on that host.
 
 | Device | Open Light | First run |
 | --- | --- | --- |
