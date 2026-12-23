@@ -1,12 +1,13 @@
-"/target/"
+# Build output and editor state
+/target/
 **/*.rs.bk
-"*.log" 
-"*.swp" 
-"/*requirements0-dev.txt"
-
-# Added by cargo
-
-/target
+*.log
+*.swp
+/*requirements0-dev.txt
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
 
 # Local configuration must not be published.
 .env
@@ -16,4 +17,29 @@
 # Local agent tooling
 /infra/agents/.venv/
 /infra/agents/.runs/
-/infra/agents/**/__pycache__/
+
+# Python bytecode from CI, packaging and local tools
+__pycache__/
+*.pyc
+
+# Local research notes, design references and captures
+/NOTEPAD.md
+/docs/INFRASTRUCTURE_ARCHITECTURE.md
+/docs/PROJECT_SOURCES.md
+/docs/PROJECT_CONTEXT.md
+/docs/RESEARCH_VALIDATION.md
+/docs/LAUNCH_DESIGN.md
+/docs/LIGHT_DESIGN_GUIDE.md
+/.claude/skills/light-design-review/
+/docs/brainstorming/
+/docs/screenshots/
+**/*.local.md
+
+# Local signing material and client credentials
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision

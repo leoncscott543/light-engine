@@ -9,3 +9,31 @@ target
 .env
 .env.*
 !.env.example
+**/.env
+**/.env.*
+**/.venv
+**/.runs
+**/__pycache__
+
+# Local research notes, design references and captures
+NOTEPAD.md
+docs/INFRASTRUCTURE_ARCHITECTURE.md
+docs/PROJECT_SOURCES.md
+docs/PROJECT_CONTEXT.md
+docs/RESEARCH_VALIDATION.md
+docs/LAUNCH_DESIGN.md
+docs/LIGHT_DESIGN_GUIDE.md
+.claude/skills/light-design-review/
+docs/brainstorming/
+docs/screenshots/
+**/*.local.md
+**/*.pyc
+
+# Local signing material and client credentials
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/*.mobileprovision

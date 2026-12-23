@@ -183,7 +183,3 @@ are separate requirements from passing native Rust tests.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for branch, commit, issue, and PR conventions.
 When adding workspace crates, list usable members explicitly rather than
 including empty future crate directories.
-
-## Notes
-
-See [NOTEPAD.md](NOTEPAD.md) for research notes, hypotheses, decisions, and future directions.
