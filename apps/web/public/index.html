@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090b0e">
+  <title>Light Engine</title>
+  <link rel="stylesheet" href="/light.css">
+  <script src="/light.js" defer></script>
+</head>
+<body>
+  <main>
+    <section id="launch" aria-labelledby="launch-title">
+      <canvas id="optics" aria-hidden="true"></canvas>
+      <h1 id="launch-title">Light Engine</h1>
+      <button type="button" class="primary" id="enter">Let there be light</button>
+      <p id="launch-status" role="status"></p>
+      <a id="downloads" href="/downloads/" hidden>Downloads</a>
+    </section>
+
+    <section id="lab" hidden aria-labelledby="lab-title">
+      <header class="lab-header">
+        <div><h1 id="lab-title" tabindex="-1">Light Lab</h1><span id="source">Mock session</span></div>
+        <button type="button" id="home">Home</button>
+      </header>
+      <nav aria-label="Lab views">
+        <button type="button" data-view="simulation" aria-pressed="true">Simulation</button>
+        <button type="button" data-view="particles" aria-pressed="false">Particles</button>
+        <button type="button" data-view="benchmarks" aria-pressed="false">Benchmarks</button>
+        <button type="button" data-view="activity" aria-pressed="false">Activity</button>
+      </nav>
+      <p id="lab-error" role="status" hidden></p>
+
+      <section id="simulation">
+        <div class="panel-heading"><h2>Particle field</h2><span id="scene-tick">Waiting for data</span></div>
+        <canvas id="scene" aria-label="Density of simulated particles in the XY plane"></canvas>
+        <div class="controls" aria-label="Simulation controls">
+          <button type="button" class="primary" data-command="start" id="run">Run</button>
+          <button type="button" data-command="step" id="step">Step</button>
+          <button type="button" data-command="reset" id="reset">Reset</button>
+          <output id="sim-status">Starting</output>
+        </div>
+        <dl class="metrics" id="sim-metrics"></dl>
+      </section>
+
+      <section id="particles" hidden>
+        <div class="panel-heading"><h2>Particle sample</h2><span id="particle-tick"></span></div>
+        <div class="table-wrap" tabindex="0" aria-label="Scrollable particle values"><table id="particle-table"></table></div>
+      </section>
+
+      <section id="benchmarks" hidden>
+        <div class="panel-heading"><h2>Mock benchmarks</h2><span>Timing measured on the preview host</span></div>
+        <label for="workload">Workload</label>
+        <select id="workload"></select>
+        <p id="workload-description"></p>
+        <div class="controls">
+          <button type="button" class="primary" id="bench-run">Run benchmark</button>
+          <button type="button" id="bench-cancel" disabled>Cancel</button>
+          <output id="bench-status">Ready</output>
+        </div>
+        <canvas id="bench-chart" aria-label="Benchmark sample timings"></canvas>
+        <dl class="metrics" id="bench-metrics"></dl>
+      </section>
+
+      <section id="activity" hidden>
+        <h2>Processes</h2>
+        <ul id="process-list"></ul>
+        <h2>Logs</h2>
+        <ul id="log-list"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

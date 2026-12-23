@@ -124,6 +124,20 @@ impl Outbox {
         self.drain_at(Instant::now())
     }
 
+    fn discard_observations(&mut self) {
+        self.events.retain(|update| {
+            matches!(
+                update,
+                SimUpdate::CommandCompleted(_)
+                    | SimUpdate::Particles { .. }
+                    | SimUpdate::Faulted(_)
+            )
+        });
+        self.pending_step = None;
+        self.last_snapshot = None;
+        self.dropped = 0;
+    }
+
     fn drain_at(&mut self, now: Instant) -> Vec<SimUpdate> {
         let mut events = Vec::with_capacity(self.events.len() + 1);
         if self.dropped != 0 {
@@ -184,6 +198,16 @@ pub struct SimRuntime {
 }
 
 impl SimRuntime {
+    /// Clear queued observations at a provider epoch boundary without blocking.
+    /// Accepted request outcomes remain available to the caller.
+    pub fn try_discard_observations(&self) -> bool {
+        let Ok(mut outbox) = self.outbox.try_lock() else {
+            return false;
+        };
+        outbox.discard_observations();
+        true
+    }
+
     /// Construct and initialize the backend entirely on its worker thread.
     pub fn spawn(create: impl FnOnce() -> Box<dyn SimClient> + Send + 'static) -> io::Result<Self> {
         Self::spawn_with_snapshot_rate(20, create)
@@ -742,6 +766,47 @@ mod tests {
         assert!(
             outbox.pending_step.is_none(),
             "previous session cannot reappear after destruction"
+        );
+    }
+
+    #[test]
+    fn provider_epoch_change_discards_a_throttled_snapshot_but_keeps_outcomes() {
+        let start = Instant::now();
+        let mut outbox = Outbox::new(Duration::from_millis(50));
+        let backend = MockClient::with_session(7, SimConfig::default());
+        let mut old = backend.snapshot().unwrap();
+        old.tick = 40;
+        outbox.push(SimUpdate::Backend(BackendEvent::Stepped(old.clone())));
+        outbox.drain_at(start);
+        old.tick = 41;
+        outbox.push(SimUpdate::Backend(BackendEvent::Stepped(old)));
+        assert!(outbox.pending_step.is_some());
+        outbox.push(SimUpdate::CommandCompleted(Ok(())));
+        outbox.push(SimUpdate::Particles {
+            id: 9,
+            result: Err(ClientError::NoSession),
+        });
+
+        outbox.discard_observations();
+        let mut delivered = vec![SimUpdate::Ready {
+            info: backend.info(),
+            snapshot: backend.snapshot(),
+        }];
+        delivered.extend(outbox.drain_at(start + Duration::from_millis(50)));
+        assert!(
+            !delivered
+                .iter()
+                .any(|event| matches!(event, SimUpdate::Backend(BackendEvent::Stepped(_))))
+        );
+        assert!(
+            delivered
+                .iter()
+                .any(|event| matches!(event, SimUpdate::CommandCompleted(Ok(()))))
+        );
+        assert!(
+            delivered
+                .iter()
+                .any(|event| matches!(event, SimUpdate::Particles { id: 9, .. }))
         );
     }
 }

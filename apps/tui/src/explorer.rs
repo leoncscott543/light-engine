@@ -12,7 +12,7 @@ use light_contracts::{
 use crate::colormap::Colormap;
 
 const HISTORY_LEN: usize = 50;
-const MIN_REFRESH: Duration = Duration::from_millis(100);
+const MIN_REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 120);
 
 /// Aggregation shown by the heatmap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -165,17 +165,15 @@ impl Explorer {
         self.dirty = true;
     }
 
-    /// Whether a new frame should be fetched for a state at `tick`.
-    pub fn needs_refresh(&self, tick: u64, now: std::time::Instant) -> bool {
+    /// Whether another particle frame should be fetched at the target poll rate.
+    pub fn needs_refresh(&self, now: std::time::Instant) -> bool {
         if self.dirty || self.viewport.get() != self.requested_viewport {
             return true;
         }
-        let stale = self.frame.as_ref().is_none_or(|f| f.tick != tick);
-        let interval = self
-            .frame
-            .as_ref()
-            .map_or(MIN_REFRESH, |f| (f.elapsed * 3).max(MIN_REFRESH));
-        self.live && stale && self.last_run.is_none_or(|t| now - t >= interval)
+        self.live
+            && self
+                .last_run
+                .is_none_or(|t| now.duration_since(t) >= MIN_REFRESH)
     }
 
     /// Records a failed fetch; returns whether this is a new failure worth reporting.
@@ -571,5 +569,20 @@ mod tests {
         let spec = e.request().histogram.unwrap();
         assert_eq!((spec.bins_x, spec.bins_y), (80, 40));
         assert_eq!(spec.value, BinValue::Mean(ParticleField::Activity));
+    }
+
+    #[test]
+    fn live_particle_refresh_targets_120_hz_independent_of_simulation_ticks() {
+        let mut e = Explorer::default();
+        let now = std::time::Instant::now();
+        e.dirty = false;
+        e.requested_viewport = e.viewport.get();
+        e.last_run = Some(now);
+
+        assert!(!e.needs_refresh(now + MIN_REFRESH / 2));
+        assert!(e.needs_refresh(now + MIN_REFRESH));
+
+        e.live = false;
+        assert!(!e.needs_refresh(now + MIN_REFRESH * 2));
     }
 }

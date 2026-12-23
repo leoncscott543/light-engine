@@ -2,7 +2,7 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "SimTUI: live development",
+            "label": "Light: live development",
             "type": "process",
             "command": "cargo",
             "args": [
@@ -10,6 +10,9 @@
                 "--locked",
                 "-p",
                 "light_tui",
+                "--no-default-features",
+                "--features",
+                "peer",
                 "--bin",
                 "light-dev",
                 "--",
@@ -21,12 +24,22 @@
                 "cwd": "${workspaceFolder}"
             },
             "problemMatcher": ["$rustc"],
+            "group": { "kind": "build", "isDefault": true },
             "presentation": {
                 "reveal": "always",
                 "focus": true,
                 "panel": "dedicated",
                 "clear": false
             }
+        },
+        {
+            "label": "Light: studio",
+            "type": "process",
+            "command": "cargo",
+            "args": ["run", "--locked", "-p", "light_dev_studio", "--bin", "light-studio"],
+            "options": { "cwd": "${workspaceFolder}" },
+            "problemMatcher": [],
+            "presentation": { "reveal": "always", "panel": "dedicated", "clear": false }
         }
     ]
 }

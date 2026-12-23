@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 
 pub const OBSERVATION_SCHEMA_VERSION: u16 = 1;
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DataOrigin {
     Live,
@@ -29,6 +30,7 @@ impl fmt::Display for DataOrigin {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum DataQuality {
     Measured,
@@ -57,6 +59,7 @@ impl fmt::Display for DataQuality {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Provenance {
     pub origin: DataOrigin,
@@ -99,6 +102,7 @@ impl Provenance {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldMeta {
     /// Dot-separated field path. A parent path applies to its children.
@@ -110,6 +114,7 @@ pub struct FieldMeta {
     pub uncertainty: Option<String>,
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationMeta {
     pub schema_version: u16,
@@ -203,6 +208,7 @@ impl ObservationMeta {
 
 /// Cumulative counters for one runtime connection. Coalescing is intentional
 /// latest-value delivery; dropped notifications indicate queue pressure.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DeliveryStats {
     pub snapshots_produced: u64,

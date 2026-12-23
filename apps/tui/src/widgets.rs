@@ -3,38 +3,75 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Position, Rect};
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, BorderType, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+    Block, BorderType, Gauge, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
 };
+use std::borrow::Cow;
 use std::cell::Cell;
+use std::time::Duration;
 
 use crate::action::Action;
+use crate::avatars;
 use crate::hit::HitMap;
 use crate::theme;
 
 pub fn panel(title: &str, focused: bool) -> Block<'_> {
+    panel_with_title(title, focused, false)
+}
+
+pub fn linked_panel(title: &str, hovered: bool) -> Block<'_> {
+    panel_with_title(title, false, hovered)
+}
+
+pub fn table_panel(title: &str, focused: bool) -> Block<'_> {
+    panel(title, focused)
+}
+
+fn panel_with_title(title: &str, focused: bool, hovered: bool) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Plain)
         .border_style(theme::border(focused))
         .title(Line::from(vec![
             Span::raw(" "),
-            Span::styled(clean(title), theme::title()),
+            Span::styled(clean(title), avatars::panel_title(hovered)),
             Span::raw(" "),
         ]))
-        .style(theme::base())
+        .style(avatars::panel(false))
 }
 
 pub fn hovered(mouse: Option<(u16, u16)>, area: Rect) -> bool {
     mouse.is_some_and(|(x, y)| area.contains(Position::new(x, y)))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Primary,
-    Normal,
-    Danger,
+pub use crate::avatars::Control as Kind;
+
+pub fn progress<'a>(ratio: f64, label: impl Into<Cow<'a, str>>) -> Gauge<'a> {
+    Gauge::default()
+        .gauge_style(avatars::progress())
+        .ratio(ratio)
+        .label(Span::styled(label, theme::value()))
+}
+
+/// Draw a finite receipt cue in the plot margin. Call only with the age of an
+/// accepted frame, so the cue follows the data cadence and leaves bin colors intact.
+pub fn receipt_rail(frame: &mut Frame, margin: Rect, age: Duration, reduced_motion: bool) {
+    const TRAVEL: Duration = Duration::from_millis(280);
+    if margin.is_empty() {
+        return;
+    }
+    let distance = (age.as_secs_f64() / TRAVEL.as_secs_f64()) * f64::from(margin.height);
+    let head = margin.y + (distance as u16).min(margin.height - 1);
+    let active = !reduced_motion && age < TRAVEL;
+    let buffer = frame.buffer_mut();
+    for y in margin.y..margin.bottom() {
+        let ink = if active && y == head {
+            avatars::signal(avatars::Signal::Active)
+        } else {
+            theme::border(false)
+        };
+        buffer[(margin.x, y)].set_symbol("│").set_style(ink);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -90,28 +127,12 @@ impl<'a> Button<'a> {
         hits: &mut HitMap,
     ) {
         let hover = self.enabled && hovered(mouse, area);
-        let (bg, fg) = match (self.enabled, self.kind, hover) {
-            (false, ..) => (theme::palette().surface, theme::palette().text_faint),
-            (true, Kind::Primary, false) => (theme::palette().accent, theme::palette().text),
-            (true, Kind::Primary, true) => (theme::palette().honey, theme::palette().text),
-            (true, Kind::Danger, false) => (theme::palette().raised, theme::palette().err),
-            (true, Kind::Normal, false) => (theme::palette().raised, theme::palette().text),
-            (true, _, true) => (theme::palette().hover, theme::palette().text),
-        };
-        let style = Style::new().bg(bg).fg(fg).add_modifier(Modifier::BOLD);
-        let mut spans = vec![Span::styled(format!(" {}", self.label), style)];
+        let style = avatars::control(self.kind, self.enabled, hover);
+        let mut spans = vec![Span::styled(format!(" {}", self.label), style.label)];
         if let Some(key) = self.key {
-            let key_fg = if self.enabled {
-                theme::palette().gold
-            } else {
-                theme::palette().text_faint
-            };
-            spans.push(Span::styled(
-                format!(" {key}"),
-                Style::new().bg(bg).fg(key_fg),
-            ));
+            spans.push(Span::styled(format!(" {key}"), style.shortcut));
         }
-        spans.push(Span::styled(" ", style));
+        spans.push(Span::styled(" ", style.label));
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
         if self.enabled {
             hits.push(area, self.action);
@@ -160,16 +181,7 @@ impl StatCard<'_> {
         hits: &mut HitMap,
     ) {
         let hover = hovered(mouse, area);
-        let block = panel(self.title, hover);
-        let block = if hover {
-            block.style(
-                Style::new()
-                    .bg(theme::palette().surface)
-                    .fg(theme::palette().text),
-            )
-        } else {
-            block
-        };
+        let block = panel(self.title, false).style(avatars::panel(hover));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let rows = centered_rows(inner, 2);
@@ -283,7 +295,7 @@ pub fn scrollbar(frame: &mut Frame, area: Rect, total: usize, offset: usize, vis
             .begin_symbol(Some("↑"))
             .end_symbol(Some("↓"))
             .track_symbol(Some("│"))
-            .thumb_symbol("┃")
+            .thumb_symbol("│")
             .track_style(theme::border(false))
             .thumb_style(theme::border(true)),
         Rect::new(area.x, area.y + 1, area.width, area.height - 2),
@@ -352,6 +364,77 @@ pub fn bar(fraction: f64, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_status::BuildState;
+    use crate::theme::Theme;
+    use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        fn luminance(color: Color) -> f64 {
+            let Color::Rgb(r, g, b) = color else {
+                panic!("expected a theme RGB color, got {color:?}");
+            };
+            let linear = |channel| {
+                let srgb = f64::from(channel) / 255.0;
+                if srgb <= 0.04045 {
+                    srgb / 12.92
+                } else {
+                    ((srgb + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+
+        let a = luminance(a);
+        let b = luminance(b);
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn shared_indicators_and_hovered_controls_keep_readable_contrast() {
+        for theme in Theme::ALL {
+            theme::using(theme, || {
+                let primary = avatars::control(Kind::Primary, true, true);
+                for style in [primary.label, primary.shortcut, avatars::histogram_value()] {
+                    let ratio = contrast(style.fg.unwrap(), style.bg.unwrap());
+                    assert!(
+                        ratio >= 4.5,
+                        "{theme:?}: {style:?} has {ratio:.2}:1 contrast"
+                    );
+                }
+
+                let mut terminal = Terminal::new(TestBackend::new(14, 1)).unwrap();
+                for ratio in [0.0, 0.5, 1.0] {
+                    terminal
+                        .draw(|frame| frame.render_widget(progress(ratio, "ready"), frame.area()))
+                        .unwrap();
+                    let buffer = terminal.backend().buffer();
+                    for x in 4..9 {
+                        let cell = &buffer[(x, 0)];
+                        let contrast = contrast(cell.fg, cell.bg);
+                        assert!(
+                            contrast >= 4.5,
+                            "{theme:?}: progress label has {contrast:.2}:1 contrast at {ratio}"
+                        );
+                    }
+                }
+            });
+        }
+
+        theme::using(Theme::Paper, || {
+            for state in [
+                BuildState::Compiling,
+                BuildState::Success,
+                BuildState::Failed,
+            ] {
+                let style = avatars::build(state);
+                let ratio = contrast(style.fg.unwrap(), style.bg.unwrap());
+                assert!(
+                    ratio >= 4.5,
+                    "{state:?}: build mark has {ratio:.2}:1 contrast"
+                );
+            }
+        });
+    }
 
     #[test]
     fn keeps_selection_visible() {

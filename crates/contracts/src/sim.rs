@@ -2,6 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 /// Time integration scheme for the Hamiltonian evolution.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Integrator {
     /// Non-symplectic baseline; expected to drift.
@@ -37,6 +38,7 @@ impl fmt::Display for Integrator {
 }
 
 /// Physical storage layout of particle state.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Layout {
     AoS,
@@ -68,6 +70,7 @@ impl fmt::Display for Layout {
 }
 
 /// Parameters needed to create a simulation session.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SimConfig {
     pub particle_count: u32,
@@ -94,6 +97,7 @@ impl Default for SimConfig {
 }
 
 /// Lifecycle state of the simulation session.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SimStatus {
     /// No session exists.
@@ -123,6 +127,7 @@ impl fmt::Display for SimStatus {
 }
 
 /// Commands a front end may issue to the simulation.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SimCommand {
     Create(SimConfig),
@@ -137,6 +142,7 @@ pub enum SimCommand {
 }
 
 /// Conserved quantities and error measures tracked per step.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Invariants {
     pub energy: f64,
@@ -174,6 +180,7 @@ impl Invariants {
 }
 
 /// Performance of the most recent step.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StepPerf {
     pub step_time: Duration,
@@ -184,6 +191,7 @@ pub struct StepPerf {
 }
 
 /// Point-in-time view of the simulation session.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimSnapshot {
     pub meta: crate::ObservationMeta,

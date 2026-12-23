@@ -5,7 +5,7 @@ use ratatui::style::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Colormap {
-    /// Follows the active palette, including single-hue light themes.
+    /// Follows the neutral primary pair or the active single-hue light theme.
     Theme,
     Turbo,
     Inferno,
@@ -60,7 +60,8 @@ impl Colormap {
     }
 
     pub fn rgb(self, t: f64) -> (u8, u8, u8) {
-        if self == Self::Theme && crate::theme::current().is_light() {
+        let theme = crate::theme::current();
+        if self == Self::Theme && (theme.is_light() || theme == crate::theme::Theme::DarkLab) {
             let palette = crate::theme::palette();
             if let (Color::Rgb(ar, ag, ab), Color::Rgb(br, bg, bb)) = (palette.bg, palette.gold) {
                 let t = if t.is_finite() {
@@ -93,32 +94,76 @@ impl Colormap {
         Color::Rgb(r, g, b)
     }
 
-    /// Black or white, whichever reads better on top of `color(t)`.
-    pub fn contrast(self, t: f64) -> Color {
+    /// Selected-particle foreground and the original scientific bin background.
+    pub fn marker_colors(self, t: f64) -> (Color, Color) {
         let (r, g, b) = self.rgb(t);
-        let luma = 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b);
-        if luma > 140.0 {
-            Color::Rgb(0, 0, 0)
+        (marker_foreground(r, g, b), Color::Rgb(r, g, b))
+    }
+}
+
+fn marker_foreground(r: u8, g: u8, b: u8) -> Color {
+    // WCAG relative luminance linearizes sRGB before weighting channels.
+    let linear = |component| {
+        let srgb = f64::from(component) / 255.0;
+        if srgb <= 0.04045 {
+            srgb / 12.92
         } else {
-            Color::Rgb(255, 255, 255)
+            ((srgb + 0.055) / 1.055).powf(2.4)
         }
+    };
+    let luminance = 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    let black_contrast = (luminance + 0.05) / 0.05;
+    let white_contrast = 1.05 / (luminance + 0.05);
+    if black_contrast >= white_contrast {
+        Color::Rgb(0, 0, 0)
+    } else {
+        Color::Rgb(255, 255, 255)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{self, Theme};
 
     #[test]
     fn endpoints_match_stops_and_clamp() {
-        for map in Colormap::ALL {
-            let stops = map.stops();
-            let rgb = |c: u32| ((c >> 16) as u8, (c >> 8) as u8, c as u8);
-            assert_eq!(map.rgb(0.0), rgb(stops[0]));
-            assert_eq!(map.rgb(1.0), rgb(stops[stops.len() - 1]));
-            assert_eq!(map.rgb(-3.0), map.rgb(0.0));
-            assert_eq!(map.rgb(f64::NAN), map.rgb(0.0));
-            assert_eq!(map.rgb(7.0), map.rgb(1.0));
+        theme::using(Theme::Spectrum, || {
+            for map in Colormap::ALL {
+                let stops = map.stops();
+                let rgb = |c: u32| ((c >> 16) as u8, (c >> 8) as u8, c as u8);
+                assert_eq!(map.rgb(0.0), rgb(stops[0]));
+                assert_eq!(map.rgb(1.0), rgb(stops[stops.len() - 1]));
+                assert_eq!(map.rgb(-3.0), map.rgb(0.0));
+                assert_eq!(map.rgb(f64::NAN), map.rgb(0.0));
+                assert_eq!(map.rgb(7.0), map.rgb(1.0));
+            }
+        });
+    }
+
+    #[test]
+    fn theme_colormap_follows_the_primary_pair_while_explicit_maps_keep_their_colors() {
+        for theme in [Theme::Paper, Theme::DarkLab] {
+            theme::using(theme, || {
+                let palette = theme::palette();
+                assert_eq!(Colormap::Theme.color(0.0), palette.bg);
+                assert_eq!(Colormap::Theme.color(1.0), palette.gold);
+                let (r, g, b) = Colormap::Theme.rgb(0.5);
+                assert!(r.abs_diff(g) <= 3 && g.abs_diff(b) <= 3);
+            });
+        }
+        for map in [
+            Colormap::Turbo,
+            Colormap::Inferno,
+            Colormap::Viridis,
+            Colormap::Butter,
+        ] {
+            for t in [0.0, 0.5, 1.0] {
+                assert_eq!(
+                    theme::using(Theme::Paper, || map.color(t)),
+                    theme::using(Theme::DarkLab, || map.color(t)),
+                );
+            }
         }
     }
 
@@ -126,5 +171,17 @@ mod tests {
     fn interpolates_between_stops() {
         let (r, _, _) = Colormap::Inferno.rgb(0.5 / 9.0);
         assert!(r > 0x00 && r < 0x1b);
+    }
+
+    #[test]
+    fn marker_uses_maximum_contrast_without_changing_bin_color() {
+        assert_eq!(marker_foreground(0x80, 0x80, 0x80), Color::Rgb(0, 0, 0));
+        assert_eq!(marker_foreground(255, 0, 0), Color::Rgb(0, 0, 0));
+        assert_eq!(marker_foreground(0, 0, 255), Color::Rgb(255, 255, 255));
+        for map in Colormap::ALL {
+            for t in [0.0, 0.5, 1.0] {
+                assert_eq!(map.marker_colors(t).1, map.color(t));
+            }
+        }
     }
 }

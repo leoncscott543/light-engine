@@ -1,0 +1,20 @@
+[package]
+name = "light_ios_host"
+description = "Offline native iOS host for the Light launcher and mock lab."
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[lib]
+name = "light_ios"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+light_bench.workspace = true
+light_contracts.workspace = true
+light_mock.workspace = true
+light_runtime.workspace = true
+light_tui = { path = "../../apps/tui", default-features = false, features = ["embedded"] }
+ratatui = { version = "0.30", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

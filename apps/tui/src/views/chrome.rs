@@ -1,21 +1,19 @@
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
 
+use super::activity::{self, Pulse};
 use crate::action::Action;
-use crate::app::{App, Tab};
+use crate::app::{App, FeedHealth, Tab};
+use crate::avatars::{self, Signal};
 use crate::explorer::ExplorerAction;
 use crate::hit::HitMap;
 use crate::theme;
 use crate::widgets::{self, hovered};
 
 pub fn header(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
-    frame.render_widget(
-        Paragraph::new("").style(Style::new().bg(theme::palette().raised)),
-        area,
-    );
+    frame.render_widget(Paragraph::new("").style(avatars::toolbar()), area);
 
     let badge_width = super::build_indicator::width(app.build_state).min(area.width);
     let badge = Rect::new(
@@ -25,52 +23,71 @@ pub fn header(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         area.height.min(1),
     );
     let content_right = badge.x;
-    let brand = " ◆ LIGHT ";
-    let brand_w = brand.chars().count() as u16;
-    frame.render_widget(
-        Paragraph::new(Span::styled(brand, theme::key_hint())),
-        Rect {
-            width: brand_w.min(content_right.saturating_sub(area.x)),
-            ..area
-        },
-    );
+    let title = app.presentation_title.as_deref().unwrap_or("LIGHT");
+    let brand = match app.presentation_view {
+        Some((view, total)) if total > 1 => format!(" ◆ {title}  {view}/{total} "),
+        _ => format!(" ◆ {title} "),
+    };
+    let brand_w = Span::raw(&brand).width() as u16;
+    let brand_area = Rect {
+        width: brand_w.min(content_right.saturating_sub(area.x)),
+        ..area
+    };
+    let switch_view = app.presentation_view.is_some_and(|(_, total)| total > 1);
+    let brand_style = if switch_view && hovered(app.surface_pointer(), brand_area) {
+        avatars::keycap_hover(true)
+    } else {
+        avatars::wordmark()
+    };
+    frame.render_widget(Paragraph::new(Span::styled(brand, brand_style)), brand_area);
+    if switch_view {
+        hits.push(brand_area, Action::NextView);
+    }
 
-    let mut x = area.x + brand_w + 1;
-    let compact = content_right.saturating_sub(x) < 96;
-    let short = ["Ov", "Si", "Pa", "Be", "Pr", "Lo", "Te"];
-    for (i, tab) in Tab::ALL.iter().enumerate() {
-        let label = format!(
-            " {} {} ",
-            i + 1,
-            if compact { short[i] } else { tab.title() }
+    let mut x = area.x + brand_w;
+    if app.presentation_view.is_some() && x + 3 <= content_right {
+        widgets::Button::new("+", Action::NewView).render(
+            frame,
+            Rect::new(x, area.y, 3, 1),
+            app.surface_pointer(),
+            hits,
         );
+        x += 4;
+    }
+    let compact = content_right.saturating_sub(x) < 96;
+    let short = ["Lab", "Sim", "Particles", "Bench", "Proc", "Logs", "Data"];
+    let tiny = ["Ov", "Si", "Pa", "Be", "Pr", "Lo", "Te"];
+    let short_width = short.iter().map(|name| name.len() + 2).sum::<usize>();
+    let fits_short = short_width <= usize::from(content_right.saturating_sub(x));
+    for (i, tab) in Tab::ALL.iter().enumerate() {
+        let label = if !compact {
+            format!(" {} {} ", i + 1, tab.title())
+        } else if fits_short {
+            format!(" {} ", short[i])
+        } else {
+            format!(" {} {} ", i + 1, tiny[i])
+        };
         let w = label.chars().count() as u16;
         if x + w > content_right {
             break;
         }
         let rect = Rect::new(x, area.y, w, 1);
-        let style = if *tab == app.tab {
-            Style::new()
-                .bg(theme::palette().accent)
-                .fg(theme::palette().text)
-                .add_modifier(Modifier::BOLD)
-        } else if hovered(app.mouse, rect) {
-            Style::new()
-                .bg(theme::palette().hover)
-                .fg(theme::palette().text)
+        let selected = *tab == app.tab;
+        let label = if selected {
+            format!("{}{}", avatars::selection_mark(true), &label[1..])
         } else {
-            Style::new()
-                .bg(theme::palette().raised)
-                .fg(theme::palette().text_dim)
+            label
         };
+        let style = avatars::tab(selected, hovered(app.surface_pointer(), rect));
         frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
         hits.push(rect, Action::GoTo(*tab));
         x += w;
     }
 
     let status = app.sim.status();
+    let (mark, ink) = super::simulation::status_mark(app, &status);
     let right = Line::from(vec![
-        Span::styled("● ", theme::sim_status(&status)),
+        Span::styled(format!("{mark} "), ink),
         Span::styled(format!("sim {status}"), theme::sim_status(&status)),
         Span::styled("  │  ", theme::faint()),
         Span::styled(
@@ -87,65 +104,101 @@ pub fn header(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         frame.render_widget(
             Paragraph::new(right)
                 .alignment(Alignment::Right)
-                .style(Style::new().bg(theme::palette().raised)),
+                .style(avatars::toolbar()),
             Rect::new(content_right - right_w, area.y, right_w, 1),
         );
     }
-    super::build_indicator::render(app.build_state, app.uptime(), frame, badge);
+    super::build_indicator::render(
+        app.build_state,
+        app.uptime(),
+        app.reduced_motion,
+        frame,
+        badge,
+    );
 }
 
 pub fn instruments(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
-    let palette = theme::palette();
-    frame.render_widget(
-        Paragraph::new("").style(Style::new().bg(palette.surface)),
-        area,
-    );
+    frame.render_widget(Paragraph::new("").style(avatars::instrument()), area);
     if area.height == 0 {
         return;
     }
-    let origin = app
-        .sim
-        .snapshot
-        .as_ref()
-        .map_or("—".into(), |s| s.meta.label().to_owned());
-    let health = app.snapshot_health();
+    let (origin, origin_ink) = app.sim.snapshot.as_ref().map_or(("—", theme::dim()), |s| {
+        let label = s.meta.label();
+        let ink = if label == "MIXED" {
+            avatars::signal(Signal::Waiting)
+        } else {
+            avatars::origin(s.meta.provenance.origin)
+        };
+        (label, ink)
+    });
+    let health = app.feed_health();
+    let (mark, signal) = match health {
+        FeedHealth::Fresh => (
+            activity::pulse(Pulse::Snapshot, app.uptime(), app.reduced_motion),
+            Signal::Active,
+        ),
+        FeedHealth::Connecting => (
+            activity::pulse(Pulse::Queued, app.uptime(), app.reduced_motion),
+            Signal::Waiting,
+        ),
+        FeedHealth::Stale => ("!", Signal::Waiting),
+        FeedHealth::Faulted => ("×", Signal::Off),
+        FeedHealth::Held | FeedHealth::NoSession => ("○", Signal::Off),
+    };
     let age = app
         .snapshot_feed
         .last_received
         .map_or("—".into(), |t| crate::fmt::duration(t.elapsed()));
-    let text = if area.width < 100 {
+    let timing = if area.width < 100 {
         format!(
-            " SIM {origin:7} {health:10} │ SNAP {}Hz │ UI {}Hz",
-            widgets::fixed(&format!("{:.1}", app.snapshot_feed.hz()), 7, true),
+            " │ SNAP {}Hz │ UI {}Hz",
+            widgets::fixed(&format!("{:.1}", app.snapshot_feed.hz()), 5, true),
             widgets::fixed(&format!("{:.1}", app.ui.fps()), 5, true)
         )
     } else {
         format!(
-            " SIM {:7} {:10} │ SNAP {:5.1} Hz {:>8} │ UI {:5.1}/{:<3} Hz",
-            origin,
-            health,
-            app.snapshot_feed.hz(),
-            age,
-            app.ui.fps(),
-            app.ui.target_fps
+            " │ SNAP {} Hz {} │ UI {}/{} Hz",
+            widgets::fixed(&format!("{:.1}", app.snapshot_feed.hz()), 5, true),
+            widgets::fixed(&age, 8, true),
+            widgets::fixed(&format!("{:.1}", app.ui.fps()), 5, true),
+            widgets::fixed(&app.ui.target_fps.to_string(), 3, false),
         )
     };
-    let theme_label = format!(" t {} ", app.theme.name());
+    let theme_label = format!(" p {} ", app.theme.name());
     let w = (theme_label.len() as u16).min(area.width);
     let left_w = area.width.saturating_sub(w + 1);
+    let mut spans = vec![
+        Span::styled(" SIM ", theme::dim()),
+        Span::styled(format!("{origin:7} "), origin_ink),
+        Span::styled(mark, avatars::signal(signal)),
+        Span::styled(format!(" {:10}", health.label()), theme::dim()),
+    ];
+    if app.awaiting_command() {
+        // A pending command temporarily occupies the same readout slot as
+        // timing. It cannot push the theme control or neighboring labels.
+        spans.push(Span::styled(" │ ", theme::dim()));
+        spans.extend(
+            activity::waiting(Pulse::Command, app.uptime(), app.reduced_motion, "Sending").spans,
+        );
+    } else {
+        spans.push(Span::styled(timing, theme::dim()));
+    }
     frame.render_widget(
-        Paragraph::new(Span::styled(text, theme::dim())),
+        Paragraph::new(Line::from(spans)),
         Rect::new(area.x, area.y, left_w, 1),
     );
     let rect = Rect::new(area.right() - w, area.y, w, 1);
     frame.render_widget(
-        Paragraph::new(Span::styled(theme_label, theme::key_hint())),
+        Paragraph::new(Span::styled(
+            theme_label,
+            avatars::keycap_hover(hovered(app.surface_pointer(), rect)),
+        )),
         rect,
     );
-    hits.push(rect, Action::CycleTheme(1));
+    hits.push(rect, Action::TogglePrimaryTheme);
 }
 
-fn hints(app: &App) -> Vec<(&'static str, &'static str, Action)> {
+fn hints(app: &App, compact: bool) -> Vec<(&'static str, &'static str, Action)> {
     let mut v = match app.tab {
         Tab::Overview => vec![
             ("space", "run/pause", Action::ToggleRun),
@@ -170,6 +223,15 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str, Action)> {
         ],
         Tab::Particles => vec![
             ("/", "query", Action::Explore(ExplorerAction::EditQuery)),
+            (
+                "z",
+                if app.explorer.zoom {
+                    "table"
+                } else {
+                    "heatmap"
+                },
+                Action::Explore(ExplorerAction::ToggleZoom),
+            ),
             ("x y", "axes", Action::Explore(ExplorerAction::CycleX(1))),
             ("m", "mode", Action::Explore(ExplorerAction::CycleMode)),
             (
@@ -187,7 +249,7 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str, Action)> {
                 "pop filter",
                 Action::Explore(ExplorerAction::PopFilter),
             ),
-            ("a", "live", Action::Explore(ExplorerAction::ToggleLive)),
+            ("a", "auto", Action::Explore(ExplorerAction::ToggleLive)),
         ],
         Tab::Benchmarks => vec![
             ("enter", "run", Action::RunBench),
@@ -195,19 +257,27 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str, Action)> {
             ("←→", "samples", Action::AdjustSamples(1)),
         ],
         Tab::Processes => vec![("↑↓", "select", Action::Down)],
-        Tab::Telemetry => vec![
+        Tab::Telemetry if app.telemetry_details => vec![
+            ("d", "summary", Action::ShowDataDetails(false)),
             ("↑↓", "scroll", Action::Down),
             ("pgdn", "page", Action::PageDown),
         ],
+        Tab::Telemetry => vec![("d", "details", Action::ShowDataDetails(true))],
         Tab::Logs => vec![
             ("f", "follow", Action::ToggleFollow),
             ("v", "level", Action::CycleLogLevel),
             ("c", "clear", Action::ClearLogs),
         ],
     };
+    let inspect = ("i", "bits", Action::ToggleInspector);
+    if compact {
+        // Keep inspection reachable from every compact tab, including Particles.
+        v.insert(0, inspect);
+    } else {
+        v.push(inspect);
+    }
     v.extend([
-        ("i", "bits", Action::ToggleInspector),
-        ("t", "theme", Action::CycleTheme(1)),
+        ("p", "theme", Action::TogglePrimaryTheme),
         ("tab", "next", Action::NextTab),
         ("?", "help", Action::ToggleHelp),
         ("q", "quit", Action::Quit),
@@ -216,45 +286,26 @@ fn hints(app: &App) -> Vec<(&'static str, &'static str, Action)> {
 }
 
 pub fn footer(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
-    if let Some(toast) = &app.toast {
-        frame.render_widget(
-            Paragraph::new(Span::styled(
-                format!(
-                    " {} · {} · 6 Logs ",
-                    toast.level,
-                    widgets::clean(&toast.text)
-                ),
-                theme::log_level(toast.level).bg(theme::palette().surface),
-            )),
-            area,
-        );
-        hits.push(area, Action::GoTo(Tab::Logs));
-        return;
-    }
-    frame.render_widget(
-        Paragraph::new("").style(Style::new().bg(theme::palette().surface)),
-        area,
-    );
+    frame.render_widget(Paragraph::new("").style(avatars::instrument()), area);
+    let toast_width = if app.toast.is_some() {
+        area.width.min(18)
+    } else {
+        0
+    };
+    let controls_right = area.right().saturating_sub(toast_width);
     let mut x = area.x + 1;
-    for (key, label, action) in hints(app) {
+    for (key, label, action) in hints(app, area.width < 100) {
         let key_s = format!(" {key} ");
         let label_s = format!(" {label} ");
         let w = (key_s.chars().count() + label_s.chars().count()) as u16;
-        if x + w > area.right() {
+        if x + w > controls_right {
             break;
         }
         let rect = Rect::new(x, area.y, w, 1);
-        let label_style = if hovered(app.mouse, rect) {
-            Style::new()
-                .bg(theme::palette().hover)
-                .fg(theme::palette().text)
-        } else {
-            Style::new()
-                .bg(theme::palette().surface)
-                .fg(theme::palette().text_dim)
-        };
+        let hover = hovered(app.surface_pointer(), rect);
+        let label_style = avatars::shortcut_label(hover);
         let line = Line::from(vec![
-            Span::styled(key_s, theme::key_hint()),
+            Span::styled(key_s, avatars::keycap_hover(hover)),
             Span::styled(label_s, label_style),
         ]);
         frame.render_widget(Paragraph::new(line), rect);
@@ -263,22 +314,21 @@ pub fn footer(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     }
 
     if let Some(toast) = &app.toast {
-        let text = format!(" {} ", toast.text);
-        let w = (text.chars().count() as u16).min(area.right().saturating_sub(x));
-        if w > 4 {
-            let style = theme::log_level(toast.level).bg(theme::palette().surface);
-            frame.render_widget(
-                Paragraph::new(Span::styled(text, style)).alignment(Alignment::Right),
-                Rect::new(area.right() - w, area.y, w, 1),
-            );
-        }
+        let text = format!(" {} · {} ", toast.level, widgets::clean(&toast.text));
+        let w = area.right().saturating_sub(x).max(toast_width);
+        let rect = Rect::new(area.right() - w, area.y, w, 1);
+        let style = avatars::notice(toast.level, hovered(app.surface_pointer(), rect));
+        let label = widgets::fixed(&text, usize::from(w), false);
+        frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+        hits.push(rect, Action::GoTo(Tab::Logs));
     }
 }
 
 const HELP: &[(&str, &str)] = &[
-    ("i", "inspect exact payload bits (frozen capture)"),
+    ("i", "inspect exact bits (frozen capture)"),
     ("1-7 / tab", "switch tab (or click a tab)"),
-    ("t / T", "next / previous theme"),
+    ("p", "switch Paper / Dark"),
+    ("t / T", "next / previous palette"),
     ("↑↓ j k / wheel", "move selection, scroll"),
     ("pgup pgdn home end", "jump"),
     ("", ""),
@@ -295,7 +345,7 @@ const HELP: &[(&str, &str)] = &[
     ("c / o / z", "colormap, log scale, zoom heatmap"),
     ("click heatmap", "drill into bin (⌫ pops, r resets)"),
     ("click header / s", "sort table by column / heat field"),
-    ("a / enter", "live refresh, refresh now"),
+    ("a / enter", "auto refresh, refresh now"),
     ("", ""),
     ("enter / r", "run selected benchmark"),
     ("x", "cancel running benchmark"),
@@ -305,11 +355,11 @@ const HELP: &[(&str, &str)] = &[
     ("?  esc  q", "help, close, quit"),
 ];
 
-pub fn help(frame: &mut Frame, area: Rect, hits: &mut HitMap) {
+pub fn help(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     hits.push(area, Action::CloseOverlay);
     let popup = widgets::centered(area, 64, HELP.len() as u16 + 4);
     frame.render_widget(Clear, popup);
-    let block = widgets::panel("Keys & Mouse", true);
+    let block = widgets::panel("Controls", true);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
 
@@ -322,11 +372,18 @@ pub fn help(frame: &mut Frame, area: Rect, hits: &mut HitMap) {
             ])
         })
         .collect();
-    lines.push(Line::styled(
-        " everything is clickable · click outside to close",
-        theme::faint(),
-    ));
+    lines.truncate(usize::from(inner.height.saturating_sub(1)));
     frame.render_widget(Paragraph::new(lines), inner);
     // Clicks inside the popup should not close it.
     hits.push(popup, Action::Noop);
+    let close = widgets::Button::new("Close", Action::CloseOverlay).key("Esc");
+    let row = inner.bottom().saturating_sub(1);
+    if inner.height > 0 {
+        close.render(
+            frame,
+            Rect::new(inner.x, row, close.width().min(inner.width), 1),
+            app.mouse,
+            hits,
+        );
+    }
 }

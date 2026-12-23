@@ -1,20 +1,47 @@
 use crate::app::{ConfigField, Tab};
 use crate::explorer::ExplorerAction;
 
+/// Sections of the Data detail view. Each has its own table.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DataSection {
+    #[default]
+    Timing,
+    Delivery,
+    Source,
+    Fields,
+}
+
+/// Contract payload whose evidence the operator is inspecting.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DataSource {
+    #[default]
+    Simulation,
+    Particles,
+    Benchmark,
+    Run,
+    Process,
+}
+
 /// Every user intent the TUI understands. Input mapping produces these;
-/// [`crate::app::App::update`] is the only place they are applied.
+/// App actions are applied by [`crate::app::App::update`]. The terminal host owns view lifetime.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Action {
     /// Swallows a click (e.g. inside a popup) without doing anything.
     Noop,
     Quit,
+    NewView,
+    NextView,
     ToggleHelp,
     ToggleInspector,
+    ShowDataDetails(bool),
+    ShowDataSection(DataSection),
+    ShowDataSource(DataSource),
     InspectRefresh,
     InspectSource,
     InspectSelect(usize),
     InspectScroll(i16),
     CycleTheme(i32),
+    TogglePrimaryTheme,
     CloseOverlay,
     /// Pointer moved; drives hover styling.
     Hover(u16, u16),

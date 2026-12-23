@@ -1,15 +1,23 @@
 use light_contracts::LogLevel;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use super::table_rules;
 use crate::action::Action;
 use crate::app::App;
+use crate::avatars;
 use crate::hit::HitMap;
 use crate::theme;
-use crate::widgets::{self, Button, hovered, panel};
+use crate::widgets::{self, Button, hovered, table_panel};
+
+const COLUMNS: [(&str, usize); 4] = [
+    ("Time (s)", 11),
+    ("Level", 7),
+    ("Origin", 7),
+    ("Source", 13),
+];
 
 pub fn render(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     let [bar, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
@@ -32,15 +40,11 @@ fn filter_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
             return;
         }
         let rect = Rect::new(x, area.y, w, 1);
-        let style = if level == app.logs.min_level {
-            theme::log_level(level)
-                .bg(theme::palette().accent)
-                .add_modifier(Modifier::BOLD)
-        } else if hovered(app.mouse, rect) {
-            theme::log_level(level).bg(theme::palette().hover)
-        } else {
-            theme::log_level(level).bg(theme::palette().surface)
-        };
+        let style = avatars::log_filter(
+            level,
+            level == app.logs.min_level,
+            hovered(app.surface_pointer(), rect),
+        );
         frame.render_widget(Paragraph::new(Span::styled(text, style)), rect);
         hits.push(rect, Action::SetLogLevel(level));
         x += w + 1;
@@ -65,7 +69,7 @@ fn filter_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
             frame,
             Rect::new(x, area.y, area.right() - x, 1),
             &buttons,
-            app.mouse,
+            app.surface_pointer(),
             hits,
         );
     }
@@ -74,12 +78,12 @@ fn filter_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
 fn log_list(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     let visible: Vec<_> = app.logs.visible().collect();
     let title = format!("Logs ({}/{})", visible.len(), app.logs.entries.len());
-    let block = panel(&title, true);
+    let block = table_panel(&title, true);
     let block = if !app.logs.follow && app.logs.scroll > 0 {
         block.title(
             Line::from(Span::styled(
                 format!(" ↑ {} newer · End to follow ", app.logs.scroll),
-                Style::new().fg(theme::palette().warn),
+                theme::log_level(LogLevel::Warn),
             ))
             .right_aligned(),
         )
@@ -89,40 +93,77 @@ fn log_list(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    if inner.height < 2 {
+        return;
+    }
+
+    let body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
+    let heading = table_rules::heading();
+    let mut labels: Vec<Span> = Vec::with_capacity(COLUMNS.len() * 2 + 1);
+    let mut dividers = [0; COLUMNS.len()];
+    let mut x = inner.x;
+    for (i, (label, width)) in COLUMNS.into_iter().enumerate() {
+        labels.push(Span::styled(
+            table_rules::fit(label, width, i == 0),
+            heading,
+        ));
+        labels.push(table_rules::column(heading, false));
+        dividers[i] = x + width as u16;
+        x += width as u16 + 1;
+    }
+    labels.push(Span::styled(" Message", heading));
+    frame.render_widget(
+        Paragraph::new(Line::from(labels)).style(heading),
+        Rect { height: 1, ..inner },
+    );
+    table_rules::header_rule(
+        frame,
+        Rect::new(area.x, inner.y + 1, area.width, 1),
+        dividers,
+    );
+
+    let height = usize::from(body.height);
+    app.logs.height.set(height);
     if visible.is_empty() {
         widgets::empty_state(
             frame,
-            inner,
+            body,
             "no log entries",
             "at or above the selected level",
         );
         return;
     }
 
-    let height = inner.height as usize;
-    app.logs.height.set(height);
-    let end = visible.len().saturating_sub(app.logs.scroll);
+    let scroll_offset = app.logs.scroll.min(visible.len().saturating_sub(height));
+    let end = visible.len() - scroll_offset;
     let start = end.saturating_sub(height);
-    widgets::scrollbar(frame, area, visible.len(), start, height);
-    widgets::scrollbar_hits(area, visible.len(), height, hits);
+    let scroll = table_rules::scroll_area(area, body);
+    widgets::scrollbar(frame, scroll, visible.len(), start, height);
+    widgets::scrollbar_hits(scroll, visible.len(), height, hits);
     let lines: Vec<Line> = visible[start..end]
         .iter()
         .map(|e| {
             let secs = e.at.as_secs_f64();
-            Line::from(vec![
-                Span::styled(format!("{secs:>9.3}s "), theme::faint()),
-                Span::styled(
-                    widgets::fixed(&e.level.to_string(), 6, false),
-                    theme::log_level(e.level),
+            let row = [
+                (format!("{secs:.3}"), theme::faint()),
+                (e.level.to_string(), theme::log_level(e.level)),
+                (
+                    e.provenance.origin.to_string(),
+                    avatars::origin(e.provenance.origin),
                 ),
-                Span::styled(
-                    widgets::fixed(&e.provenance.origin.to_string(), 7, false),
-                    theme::title(),
-                ),
-                Span::styled(widgets::fixed(&e.source, 13, false), theme::dim()),
-                Span::styled(widgets::clean(&e.message), theme::base()),
-            ])
+                (e.source.to_string(), theme::dim()),
+            ];
+            let mut spans = Vec::with_capacity(COLUMNS.len() * 2 + 1);
+            for (i, ((text, ink), (_, width))) in row.into_iter().zip(COLUMNS).enumerate() {
+                spans.push(Span::styled(table_rules::fit(&text, width, i == 0), ink));
+                spans.push(table_rules::column(theme::base(), false));
+            }
+            spans.push(Span::styled(
+                format!(" {}", widgets::clean(&e.message)),
+                theme::base(),
+            ));
+            Line::from(spans)
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), body);
 }

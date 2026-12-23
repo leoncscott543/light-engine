@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ProcessId(pub u32);
 
@@ -11,6 +12,7 @@ impl fmt::Display for ProcessId {
 }
 
 /// Role of a backend process.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProcessKind {
     Kernel,
@@ -32,6 +34,7 @@ impl fmt::Display for ProcessKind {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessState {
     Idle,
@@ -52,6 +55,7 @@ impl fmt::Display for ProcessState {
 }
 
 /// A worker, thread, or service owned by the backend.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessInfo {
     pub meta: crate::ObservationMeta,

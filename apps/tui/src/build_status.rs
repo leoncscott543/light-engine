@@ -37,7 +37,7 @@ impl BuildState {
         }
     }
 
-    /// Whether the rectangle's highlight should circulate.
+    /// Whether this state represents work in progress.
     pub fn animated(self) -> bool {
         matches!(self, Self::Pending | Self::Compiling)
     }

@@ -1,27 +1,22 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 
-use super::charts;
+use super::{charts, table_rules};
 use crate::action::Action;
 use crate::app::App;
 use crate::fmt;
 use crate::hit::HitMap;
 use crate::theme;
-use crate::widgets::{self, hovered, panel};
+use crate::widgets::{self, hovered, panel, table_panel};
 
-const COLUMNS: [(&str, usize); 8] = [
-    ("PID", 5),
-    ("NAME", 16),
-    ("KIND", 11),
-    ("SOURCE", 8),
-    ("STATE", 10),
-    ("CPU", 18),
-    ("MEMORY", 11),
-    ("UPTIME", 8),
+const HEADINGS: [&str; 8] = [
+    "PID", "Name", "Kind", "Origin", "State", "CPU", "Memory", "Uptime",
 ];
+const WIDE: [usize; 8] = [8, 16, 11, 8, 10, 18, 11, 10];
+const COMPACT: [usize; 8] = [5, 13, 7, 7, 10, 6, 8, 7];
+const NUMERIC: [bool; 8] = [true, false, false, false, false, true, true, true];
 
 pub fn render(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     let [table, detail] = Layout::vertical([Constraint::Min(5), Constraint::Length(8)]).areas(area);
@@ -50,44 +45,60 @@ pub fn render(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         detail,
         &title,
         &history,
-        theme::palette().honey,
+        crate::avatars::Series::Timing,
         |v| format!("{v:.0}%"),
         false,
     );
 }
 
-fn row_text(cells: [String; 8]) -> String {
-    cells
-        .iter()
-        .zip(COLUMNS)
-        .map(|(c, (_, w))| format!("{} ", widgets::fixed(c, w, false)))
-        .collect()
-}
-
 fn process_table(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     let title = format!("Processes ({})", app.procs.list.len());
-    let block = panel(&title, true);
+    let block = table_panel(&title, true);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if inner.height == 0 {
+    if inner.height < 2 {
         return;
     }
 
-    let header = row_text(COLUMNS.map(|(h, _)| h.to_string()));
+    let wide = usize::from(inner.width) >= WIDE.iter().sum::<usize>() + WIDE.len() - 1;
+    let widths = if wide { WIDE } else { COMPACT };
+    let heading = table_rules::heading();
+    let header = table_rules::columns::<8>(
+        std::array::from_fn(|i| {
+            Span::styled(
+                table_rules::fit(HEADINGS[i], widths[i], NUMERIC[i]),
+                heading,
+            )
+        }),
+        heading,
+        false,
+    );
     frame.render_widget(
-        Paragraph::new(Span::styled(header, theme::title())),
+        Paragraph::new(header).style(heading),
         Rect { height: 1, ..inner },
     );
+    let dividers = widths[..widths.len() - 1]
+        .iter()
+        .scan(inner.x, |x, &width| {
+            *x += width as u16 + 1;
+            Some(*x - 1)
+        });
+    table_rules::header_rule(
+        frame,
+        Rect::new(area.x, inner.y + 1, area.width, 1),
+        dividers,
+    );
 
-    let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+    let body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
     let height = body.height as usize;
     let offset = app
         .procs
         .viewport
         .range(app.procs.selected, app.procs.list.len(), height)
         .start;
-    widgets::scrollbar(frame, area, app.procs.list.len(), offset, height);
-    widgets::scrollbar_hits(area, app.procs.list.len(), height, hits);
+    let scroll = table_rules::scroll_area(area, body);
+    widgets::scrollbar(frame, scroll, app.procs.list.len(), offset, height);
+    widgets::scrollbar_hits(scroll, app.procs.list.len(), height, hits);
     for (row, (i, p)) in app
         .procs
         .list
@@ -98,66 +109,60 @@ fn process_table(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         .enumerate()
     {
         let rect = Rect::new(body.x, body.y + row as u16, body.width, 1);
-        let style = if i == app.procs.selected {
-            theme::selected()
-        } else if hovered(app.mouse, rect) {
-            Style::new()
-                .bg(theme::palette().hover)
-                .fg(theme::palette().text)
-        } else {
-            theme::base()
-        };
+        let selected = i == app.procs.selected;
+        let hovered = hovered(app.surface_pointer(), rect);
+        let style = crate::avatars::row(selected, hovered);
         let cpu = if p.meta.field("cpu").quality == light_contracts::DataQuality::Unavailable {
-            "unavailable".into()
-        } else {
+            "—".into()
+        } else if wide {
             format!(
                 "{} {:>4.0}%",
                 widgets::bar(p.cpu.min(1.0), 10),
                 p.cpu * 100.0
             )
+        } else {
+            format!("{:.0}%", p.cpu * 100.0)
         };
-        let pre = [
-            p.id.to_string(),
-            p.name.clone(),
-            p.kind.to_string(),
-            p.meta.label().into(),
-        ]
-        .iter()
-        .zip(COLUMNS)
-        .map(|(c, (_, w))| format!("{} ", widgets::fixed(c, w, false)))
-        .collect::<String>();
-        // Split around the state column so it can carry its own color.
-        let (w_state, w_cpu, w_mem) = (COLUMNS[4].1, COLUMNS[5].1, COLUMNS[6].1);
-        let line = Line::from(vec![
-            Span::styled(pre, style),
+        let memory =
+            if p.meta.field("memory_bytes").quality == light_contracts::DataQuality::Unavailable {
+                "—".into()
+            } else {
+                fmt::bytes(p.memory_bytes)
+            };
+        let palette = theme::palette();
+        let cell = |index: usize, value: &str, style| {
             Span::styled(
-                format!("{} ", widgets::fixed(&p.state.to_string(), w_state, false)),
-                theme::process_state(&p.state).bg(style.bg.unwrap_or(theme::palette().bg)),
-            ),
-            Span::styled(
-                format!("{} ", widgets::fixed(&cpu, w_cpu, false)),
-                style.fg(theme::palette().honey),
-            ),
-            Span::styled(
-                format!(
-                    "{} ",
-                    widgets::fixed(
-                        &if p.meta.field("memory_bytes").quality
-                            == light_contracts::DataQuality::Unavailable
-                        {
-                            "—".into()
-                        } else {
-                            fmt::bytes(p.memory_bytes)
-                        },
-                        w_mem,
-                        true
-                    )
-                ),
+                table_rules::fit(value, widths[index], NUMERIC[index]),
                 style,
+            )
+        };
+        let state = match p.state {
+            light_contracts::ProcessState::Running => format!(
+                "{} running",
+                super::activity::pulse(
+                    super::activity::Pulse::Worker,
+                    app.uptime(),
+                    app.reduced_motion
+                )
             ),
-            Span::styled(fmt::uptime(p.uptime), style.fg(theme::palette().text_dim)),
-        ]);
+            _ => p.state.to_string(),
+        };
+        let line = table_rules::columns(
+            [
+                cell(0, &p.id.to_string(), style),
+                cell(1, &p.name, style),
+                cell(2, &p.kind.to_string(), style),
+                cell(3, p.meta.label(), style),
+                cell(4, &state, style.patch(theme::process_state(&p.state))),
+                cell(5, &cpu, style.fg(palette.honey)),
+                cell(6, &memory, style),
+                cell(7, &fmt::uptime(p.uptime), style.fg(palette.text_dim)),
+            ],
+            style,
+            selected || hovered,
+        );
         frame.render_widget(Paragraph::new(line).style(style), rect);
+        table_rules::selection(frame, area.x, rect, style, selected);
         hits.push(rect, Action::SelectRow(i));
     }
 }

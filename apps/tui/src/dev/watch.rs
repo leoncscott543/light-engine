@@ -1,6 +1,7 @@
 //! Content-based workspace watching with debounce, including atomic editor saves.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -15,6 +16,7 @@ pub struct Watcher {
     root: PathBuf,
     latest: Snapshot,
     changed_at: Option<Instant>,
+    changed: BTreeSet<PathBuf>,
 }
 
 impl Watcher {
@@ -24,6 +26,7 @@ impl Watcher {
             root,
             latest,
             changed_at: None,
+            changed: BTreeSet::new(),
         })
     }
 
@@ -35,8 +38,24 @@ impl Watcher {
         self.changed_at.is_some()
     }
 
+    pub fn take_changes(&mut self) -> BTreeSet<PathBuf> {
+        std::mem::take(&mut self.changed)
+    }
+
     fn observe(&mut self, current: Snapshot, now: Instant) -> bool {
         if current != self.latest {
+            self.changed.extend(
+                current
+                    .iter()
+                    .filter(|(path, data)| self.latest.get(*path) != Some(*data))
+                    .map(|(path, _)| path.clone()),
+            );
+            self.changed.extend(
+                self.latest
+                    .keys()
+                    .filter(|path| !current.contains_key(*path))
+                    .cloned(),
+            );
             self.latest = current;
             self.changed_at = Some(now);
         }
@@ -156,6 +175,7 @@ mod tests {
             root: PathBuf::new(),
             latest: Snapshot::new(),
             changed_at: None,
+            changed: BTreeSet::new(),
         }
     }
 

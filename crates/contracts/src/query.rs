@@ -17,6 +17,7 @@ use std::fmt;
 
 use crate::particles::{ParticleField, ParticleRow};
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CmpOp {
     Lt,
@@ -52,6 +53,7 @@ impl CmpOp {
 }
 
 /// A single predicate; a query matches when all of its filters match.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Filter {
     Compare {
@@ -94,6 +96,7 @@ impl fmt::Display for Filter {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SortOrder {
     Asc,
@@ -109,6 +112,7 @@ impl SortOrder {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticleQuery {
     /// Columns reported in rows and aggregated in stats.

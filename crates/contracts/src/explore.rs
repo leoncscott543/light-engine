@@ -12,6 +12,7 @@ use crate::particles::{FIELD_COUNT, ParticleField, ParticleRow, ParticleSource};
 use crate::query::{ParticleQuery, SortOrder};
 
 /// What each histogram bin reports.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinValue {
     /// Number of particles in the bin.
@@ -58,6 +59,7 @@ impl fmt::Display for BinValue {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HistogramSpec {
     pub x: ParticleField,
@@ -89,6 +91,7 @@ impl Default for HistogramSpec {
 }
 
 /// Everything a front end asks of one particle state.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ParticleRequest {
     pub query: ParticleQuery,
@@ -96,6 +99,7 @@ pub struct ParticleRequest {
     pub histogram: Option<HistogramSpec>,
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColumnStats {
     pub field: ParticleField,
@@ -105,6 +109,7 @@ pub struct ColumnStats {
     pub stddev: f64,
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct QueryRow {
     pub index: u64,
@@ -120,6 +125,7 @@ impl QueryRow {
 
 /// Binned aggregate over two fields. Bin `(bx, by)` is at
 /// `by * bins_x + bx`, with `by = 0` at the low end of the y range.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Histogram2d {
     pub x: ParticleField,
@@ -185,6 +191,7 @@ fn locate((lo, hi): (f64, f64), bins: u16, v: f64) -> Option<u16> {
 }
 
 /// Result of one [`ParticleRequest`] against one consistent state.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParticleFrame {
     pub meta: crate::ObservationMeta,

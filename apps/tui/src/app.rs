@@ -2,13 +2,21 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt::Display;
 use std::time::{Duration, Instant};
 
+#[cfg(any(
+    feature = "mock",
+    feature = "peer",
+    feature = "embedded",
+    target_os = "ios",
+    test
+))]
+use light_contracts::BackendKind;
 use light_contracts::{
-    BackendEvent, BackendInfo, BackendKind, BenchClient, BenchDescriptor, BenchEvent, BenchId,
-    BenchRunConfig, BenchStats, Integrator, Layout, LogEntry, LogLevel, ParticleRequest, ProcessId,
-    ProcessInfo, Series, SimCommand, SimConfig, SimConnection, SimSnapshot, SimStatus, SimUpdate,
+    BackendEvent, BackendInfo, BenchClient, BenchDescriptor, BenchEvent, BenchId, BenchRunConfig,
+    BenchStats, Integrator, Layout, LogEntry, LogLevel, ParticleRequest, ProcessId, ProcessInfo,
+    Series, SimCommand, SimConfig, SimConnection, SimSnapshot, SimStatus, SimUpdate,
 };
 
-use crate::action::Action;
+use crate::action::{Action, DataSection, DataSource};
 use crate::explorer::Explorer;
 
 const HISTORY: usize = 240;
@@ -227,6 +235,8 @@ pub struct BenchRecord {
     pub samples: Vec<Duration>,
     pub stats: Option<BenchStats>,
     pub error: Option<String>,
+    /// Local receipt time for the completion cue on this run.
+    pub(crate) finished_at: Option<Instant>,
 }
 
 impl BenchRecord {
@@ -265,6 +275,7 @@ impl BenchView {
                         samples: Vec::with_capacity(config.samples as usize),
                         stats: None,
                         error: None,
+                        finished_at: None,
                     },
                 );
             }
@@ -277,6 +288,7 @@ impl BenchView {
                 if let Some(r) = self.records.get_mut(&id) {
                     r.state = RunState::Finished;
                     r.stats = stats;
+                    r.finished_at = Some(Instant::now());
                 }
             }
             BenchEvent::Cancelled { id } => {
@@ -390,6 +402,30 @@ impl FeedStats {
     }
 }
 
+/// Health of the accepted snapshot feed, independent of the frame rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FeedHealth {
+    Connecting,
+    NoSession,
+    Held,
+    Stale,
+    Fresh,
+    Faulted,
+}
+
+impl FeedHealth {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Connecting => "CONNECTING",
+            Self::NoSession => "NO SESSION",
+            Self::Held => "HELD",
+            Self::Stale => "STALE",
+            Self::Fresh => "FRESH",
+            Self::Faulted => "FAULTED",
+        }
+    }
+}
+
 pub fn p95(series: &Series<f64>) -> f64 {
     let mut values: Vec<_> = series.iter().filter(|v| v.is_finite()).collect();
     values.sort_by(f64::total_cmp);
@@ -412,12 +448,17 @@ impl UiStats {
 pub struct Toast {
     pub text: String,
     pub level: LogLevel,
-    at: Instant,
+    pub(crate) at: Instant,
 }
 
 pub struct App {
+    pub presentation_title: Option<String>,
+    pub presentation_view: Option<(usize, usize)>,
     pub inspector: crate::inspection::Inspector,
     pub theme: crate::theme::Theme,
+    /// Rendering borrows the app immutably. Motion owns presentation-only state.
+    pub(crate) motion: std::cell::RefCell<crate::views::Motion>,
+    pub(crate) reduced_motion: bool,
     pub snapshot_feed: FeedStats,
     pub particle_feed: FeedStats,
     pub query_response_ms: Series<f64>,
@@ -426,6 +467,10 @@ pub struct App {
     pub delivery: Option<light_contracts::DeliveryStats>,
     pub connection_error: Option<String>,
     pub telemetry_scroll: usize,
+    pub telemetry_section: DataSection,
+    pub telemetry_source: DataSource,
+    pub telemetry_rows: std::cell::Cell<usize>,
+    pub(crate) telemetry_details: bool,
     pub telemetry_height: std::cell::Cell<usize>,
     sim_client: Box<dyn SimConnection>,
     bench_client: Box<dyn BenchClient>,
@@ -442,8 +487,8 @@ pub struct App {
     pub logs: LogView,
     pub ui: UiStats,
     pub toast: Option<Toast>,
-    pub build_state: light_tui::build_status::BuildState,
-    build_monitor: Option<light_tui::build_status::BuildMonitor>,
+    pub build_state: crate::build_status::BuildState,
+    build_monitor: Option<crate::build_status::BuildMonitor>,
     started: Instant,
     sim_ready: bool,
     sim_processes: Vec<ProcessInfo>,
@@ -454,6 +499,13 @@ pub struct App {
 }
 
 impl App {
+    #[cfg(any(
+        feature = "mock",
+        feature = "peer",
+        feature = "embedded",
+        target_os = "ios",
+        test
+    ))]
     pub fn new(sim_client: Box<dyn SimConnection>, bench_client: Box<dyn BenchClient>) -> Self {
         let backend = BackendInfo {
             name: "connecting".into(),
@@ -464,8 +516,12 @@ impl App {
         let benches = bench_client.benches();
         let active = bench_client.active();
         let mut app = Self {
+            presentation_title: None,
+            presentation_view: None,
             inspector: crate::inspection::Inspector::default(),
             theme: crate::theme::Theme::default(),
+            motion: Default::default(),
+            reduced_motion: std::env::var_os("LIGHT_REDUCED_MOTION").is_some(),
             snapshot_feed: FeedStats::default(),
             particle_feed: FeedStats::default(),
             query_response_ms: Series::new(HISTORY),
@@ -474,6 +530,10 @@ impl App {
             delivery: None,
             connection_error: None,
             telemetry_scroll: 0,
+            telemetry_section: DataSection::default(),
+            telemetry_source: DataSource::default(),
+            telemetry_rows: std::cell::Cell::new(0),
+            telemetry_details: false,
             telemetry_height: std::cell::Cell::new(PAGE),
             sim_client,
             bench_client,
@@ -522,7 +582,7 @@ impl App {
                 last_frame: None,
             },
             toast: None,
-            build_state: light_tui::build_status::BuildState::Standalone,
+            build_state: crate::build_status::BuildState::Standalone,
             build_monitor: None,
             started: Instant::now(),
             sim_ready: false,
@@ -541,23 +601,39 @@ impl App {
         self.started.elapsed()
     }
 
+    pub(crate) fn surface_pointer(&self) -> Option<(u16, u16)> {
+        self.mouse
+            .filter(|_| !self.show_help && !self.inspector.open)
+    }
+
+    /// Commands accepted by the connection that still await a reply.
+    pub(crate) fn awaiting_command(&self) -> bool {
+        self.pending_commands != 0
+    }
+
     pub fn has_session(&self) -> bool {
         self.sim.snapshot.is_some()
     }
 
     pub fn snapshot_health(&self) -> &'static str {
-        if self.connection_error.is_some() {
-            return "FAULTED";
+        self.feed_health().label()
+    }
+
+    /// Distinguish an intentionally held simulation from a running feed that
+    /// has missed its expected delivery window. Use local receipt time.
+    pub(crate) fn feed_health(&self) -> FeedHealth {
+        if self.connection_error.is_some() || matches!(self.sim.status(), SimStatus::Faulted(_)) {
+            return FeedHealth::Faulted;
         }
         let Some(snapshot) = &self.sim.snapshot else {
             return if self.sim_ready {
-                "NO SESSION"
+                FeedHealth::NoSession
             } else {
-                "CONNECTING"
+                FeedHealth::Connecting
             };
         };
         if snapshot.status != SimStatus::Running {
-            return "HELD";
+            return FeedHealth::Held;
         }
         let threshold = self.delivery.map_or(Duration::from_secs(1), |d| {
             (d.snapshot_interval * 3).max(Duration::from_secs(1))
@@ -567,13 +643,13 @@ impl App {
             .last_received
             .is_none_or(|t| t.elapsed() > threshold)
         {
-            "STALE"
+            FeedHealth::Stale
         } else {
-            "FRESH"
+            FeedHealth::Fresh
         }
     }
 
-    /// Pumps both backends once. Call every frame.
+    /// Pumps both backends once. The host calls this at its acquisition cadence.
     pub fn tick(&mut self) {
         if let Some(update) = self
             .build_monitor
@@ -583,7 +659,7 @@ impl App {
             match update {
                 Ok(state) => self.build_state = state,
                 Err(error) => {
-                    self.build_state = light_tui::build_status::BuildState::Unavailable;
+                    self.build_state = crate::build_status::BuildState::Unavailable;
                     self.notify(LogLevel::Error, error);
                 }
             }
@@ -607,9 +683,10 @@ impl App {
         }
     }
 
-    pub fn monitor_build(&mut self, monitor: light_tui::build_status::BuildMonitor) {
+    #[cfg(not(target_os = "ios"))]
+    pub fn monitor_build(&mut self, monitor: crate::build_status::BuildMonitor) {
         self.build_monitor = Some(monitor);
-        self.build_state = light_tui::build_status::BuildState::Pending;
+        self.build_state = crate::build_status::BuildState::Pending;
     }
 
     pub fn record_frame(&mut self, render: Duration) {
@@ -631,11 +708,11 @@ impl App {
         if self.tab != Tab::Particles || !self.sim_ready || self.pending_commands != 0 {
             return;
         }
-        let Some(tick) = self.sim.snapshot.as_ref().map(|s| s.tick) else {
+        if self.sim.snapshot.is_none() {
             self.explorer.frame = None;
             return;
-        };
-        if !self.explorer.needs_refresh(tick, now) {
+        }
+        if !self.explorer.needs_refresh(now) {
             return;
         }
         if self.particle_request.is_some() {
@@ -846,7 +923,7 @@ impl App {
         self.procs.last_refresh = Some(now);
     }
 
-    fn notify(&mut self, level: LogLevel, text: impl Into<String>) {
+    pub fn notify(&mut self, level: LogLevel, text: impl Into<String>) {
         let text = text.into();
         self.logs.push(LogEntry {
             provenance: light_contracts::Provenance::live("light-tui"),
@@ -940,12 +1017,32 @@ impl App {
             );
             return;
         }
+        self.motion.get_mut().activate(action);
         match action {
+            Action::ShowDataDetails(show) => {
+                if self.telemetry_details != show {
+                    self.telemetry_details = show;
+                    self.telemetry_scroll = 0;
+                }
+            }
+            Action::ShowDataSection(section) => {
+                if self.telemetry_details && self.telemetry_section != section {
+                    self.telemetry_section = section;
+                    self.telemetry_scroll = 0;
+                }
+            }
+            Action::ShowDataSource(source) => {
+                if self.telemetry_details && self.telemetry_source != source {
+                    self.telemetry_source = source;
+                    self.telemetry_scroll = 0;
+                }
+            }
+            Action::TogglePrimaryTheme => self.theme = self.theme.toggle_primary(),
             Action::CycleTheme(delta) => {
                 self.theme = self.theme.cycle(delta);
                 self.explorer.colormap = crate::colormap::Colormap::Theme;
             }
-            Action::Noop => {}
+            Action::Noop | Action::NewView | Action::NextView => {}
             Action::Quit => self.running = false,
             Action::ToggleHelp => self.show_help = !self.show_help,
             Action::CloseOverlay => {
@@ -992,10 +1089,10 @@ impl App {
             Action::End => self.navigate(isize::MAX / 2),
             Action::SelectRow(i) => self.select_row(i),
             Action::ScrollTo(i) => match self.tab {
-                Tab::Telemetry => {
+                Tab::Telemetry if self.telemetry_details => {
                     self.telemetry_scroll = i.min(
-                        crate::views::telemetry::lines(self)
-                            .len()
+                        self.telemetry_rows
+                            .get()
                             .saturating_sub(self.telemetry_height.get()),
                     )
                 }
@@ -1108,17 +1205,18 @@ impl App {
             }
         };
         match self.tab {
-            Tab::Telemetry => {
+            Tab::Telemetry if self.telemetry_details => {
                 self.telemetry_scroll = (self.telemetry_scroll as isize)
                     .saturating_add(delta)
                     .clamp(
                         0,
-                        crate::views::telemetry::lines(self)
-                            .len()
+                        self.telemetry_rows
+                            .get()
                             .saturating_sub(self.telemetry_height.get())
                             as isize,
                     ) as usize;
             }
+            Tab::Telemetry => {}
             Tab::Overview => {}
             Tab::Simulation => {
                 let i = self.sim.field_index();
@@ -1187,7 +1285,7 @@ impl SimView {
 pub(crate) mod testing {
     use light_bench::BenchRuntime;
     use light_contracts::{
-        ClientError, ParticleRequest, SimClient, SimCommand, SimConnection, SimUpdate,
+        BenchClient, ClientError, ParticleRequest, SimClient, SimCommand, SimConnection, SimUpdate,
     };
     use light_mock::MockClient;
 
@@ -1243,12 +1341,17 @@ pub(crate) mod testing {
         }
     }
 
-    /// An app wired to the mock sim and a bench runtime over mock workloads.
-    pub fn mock_app(seed: u64) -> App {
-        App::new(
+    pub fn mock_clients(seed: u64) -> (Box<dyn SimConnection>, Box<dyn BenchClient>) {
+        (
             Box::new(ImmediateConnection::new(seed)),
             Box::new(BenchRuntime::new(light_mock::bench_registry(seed))),
         )
+    }
+
+    /// An app wired to the mock sim and a bench runtime over mock workloads.
+    pub fn mock_app(seed: u64) -> App {
+        let (sim, bench) = mock_clients(seed);
+        App::new(sim, bench)
     }
 }
 

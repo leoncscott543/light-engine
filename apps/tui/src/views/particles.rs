@@ -8,10 +8,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use super::activity::{self, Pulse};
 use crate::action::Action;
 use crate::app::App;
+use crate::avatars::{self, Signal};
 use crate::colormap::Colormap;
-use crate::explorer::{Explorer, ExplorerAction as A};
+use crate::explorer::ExplorerAction as A;
 use crate::fmt;
 use crate::hit::HitMap;
 use crate::theme;
@@ -46,7 +48,7 @@ pub fn render(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
             y: (row.y + 2).min(inner.bottom().saturating_sub(1)),
             ..row
         };
-        widgets::button_row(frame, row, &buttons, app.mouse, hits);
+        widgets::button_row(frame, row, &buttons, app.surface_pointer(), hits);
         return;
     }
 
@@ -73,11 +75,7 @@ pub fn render(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
 
 fn query_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     let ex = &app.explorer;
-    let title = if ex.editing {
-        "Query · editing (enter apply · esc cancel · tab complete)"
-    } else {
-        "Query · shared by heatmap and table"
-    };
+    let title = if ex.editing { "Edit query" } else { "Query" };
     let block = panel(title, ex.editing || ex.error.is_some());
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -90,10 +88,15 @@ fn query_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     if ex.live {
         live = live.primary();
     }
+    let reset_or_cancel = if ex.editing {
+        Button::new("Cancel", Action::Explore(A::CancelEdit))
+    } else {
+        Button::new("Reset", Action::Explore(A::ResetQuery)).key("r")
+    };
     let buttons = [
         Button::new("Run", Action::Explore(run)).key("⏎").primary(),
         live,
-        Button::new("Reset", Action::Explore(A::ResetQuery)).key("r"),
+        reset_or_cancel,
     ];
     let buttons_w: u16 = buttons.iter().map(|b| b.width() + 1).sum();
     let show_buttons = inner.width > buttons_w + 20;
@@ -120,6 +123,7 @@ fn query_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
             .collect()
     };
     let end = (start + avail).min(chars.len());
+    let field_style = avatars::row(false, hovered(app.surface_pointer(), text_area));
     let mut spans = vec![Span::styled(prompt, theme::title())];
     if ex.editing {
         let cursor = ex.cursor.clamp(start, end);
@@ -133,28 +137,29 @@ fn query_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         ));
         spans.push(Span::styled(slice(cursor + 1, end), theme::value()));
     } else {
-        let style = if hovered(app.mouse, text_area) {
-            Style::new()
-                .bg(theme::palette().hover)
-                .fg(theme::palette().text)
-        } else {
-            Style::new().fg(theme::palette().text)
-        };
         let mut text = slice(0, end);
         if end < chars.len() && avail > 1 {
             text.pop();
             text.push('…');
         }
-        spans.push(Span::styled(text, style));
+        spans.push(Span::raw(text));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), text_area);
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(field_style),
+        text_area,
+    );
     hits.push(text_area, Action::Explore(A::EditQuery));
 
     if show_buttons {
         let mut x = text_area.right() + 1;
         for b in &buttons {
             let w = b.width();
-            b.render(frame, Rect::new(x, inner.y, w, 1), app.mouse, hits);
+            b.render(
+                frame,
+                Rect::new(x, inner.y, w, 1),
+                app.surface_pointer(),
+                hits,
+            );
             x += w + 1;
         }
     }
@@ -178,7 +183,7 @@ fn query_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
             ),
         ])
     } else {
-        status_line(ex)
+        status_line(app, inner.width)
     };
     frame.render_widget(
         Paragraph::new(line),
@@ -186,61 +191,71 @@ fn query_bar(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     );
 }
 
-fn status_line(ex: &Explorer) -> Line<'static> {
+fn status_line(app: &App, width: u16) -> Line<'static> {
+    let ex = &app.explorer;
     let sep = || Span::styled("  ·  ", theme::faint());
+    let pulse = || activity::pulse(Pulse::Query, app.uptime(), app.reduced_motion);
     let Some(pf) = &ex.frame else {
-        return Line::styled(
-            if ex.loading {
-                "  querying backend..."
-            } else {
-                "  no data yet"
-            },
-            theme::dim(),
-        );
+        return if ex.loading {
+            Line::from(vec![
+                Span::styled(format!("  {} ", pulse()), avatars::signal(Signal::Waiting)),
+                Span::styled("querying backend", theme::dim()),
+            ])
+        } else {
+            Line::styled("  no data yet", theme::dim())
+        };
     };
-    let pct = if pf.scanned == 0 {
-        0.0
-    } else {
-        pf.matched as f64 / pf.scanned as f64 * 100.0
-    };
-    let live = if ex.loading {
-        Span::styled("refreshing", theme::dim())
+    let (mark, label, signal) = if ex.loading {
+        (pulse(), "Scan", Signal::Waiting)
     } else if ex.live {
-        Span::styled(
-            "● live",
-            Style::new()
-                .fg(theme::palette().ok)
-                .add_modifier(Modifier::BOLD),
-        )
+        ("●", "Auto", Signal::Active)
     } else {
-        Span::styled(
-            "❚❚ frozen",
-            Style::new()
-                .fg(theme::palette().honey)
-                .add_modifier(Modifier::BOLD),
-        )
+        ("‖", "Held", Signal::Off)
     };
-    Line::from(vec![
+    let mut fields = vec![
         Span::raw("  "),
-        live,
+        Span::styled(format!("{mark} "), avatars::signal(signal)),
+        Span::styled(widgets::fixed(label, 4, false), theme::value()),
         sep(),
         Span::styled("tick ", theme::label()),
-        Span::styled(fmt::count(pf.tick), theme::value()),
-        Span::styled(format!(" (t={:.3})", pf.sim_time), theme::dim()),
+        Span::styled(compact_count(pf.tick, 9), theme::value()),
         sep(),
         Span::styled("matched ", theme::label()),
-        Span::styled(fmt::count(pf.matched), theme::value()),
-        Span::styled(
-            format!(" / {} ({pct:.1}%)", fmt::count(pf.scanned)),
-            theme::dim(),
-        ),
-        sep(),
-        Span::styled("filters ", theme::label()),
-        Span::styled(ex.query.filters.len().to_string(), theme::value()),
-        sep(),
-        Span::styled("scan ", theme::label()),
-        Span::styled(fmt::duration(pf.elapsed), theme::value()),
-    ])
+        Span::styled(compact_count(pf.matched, 8), theme::value()),
+        Span::styled(format!(" / {}", compact_count(pf.scanned, 8)), theme::dim()),
+    ];
+    if width >= 77 {
+        fields.extend([
+            sep(),
+            Span::styled("filters ", theme::label()),
+            Span::styled(
+                compact_count(ex.query.filters.len() as u64, 4),
+                theme::value(),
+            ),
+        ]);
+    }
+    if width >= 95 {
+        fields.extend([
+            sep(),
+            Span::styled("scan ", theme::label()),
+            Span::styled(
+                widgets::fixed(&fmt::duration(pf.elapsed), 8, true),
+                theme::value(),
+            ),
+        ]);
+    }
+    Line::from(fields)
+}
+
+/// Keep adjacent fields in place even when the count crosses a digit boundary.
+fn compact_count(value: u64, width: usize) -> String {
+    let text = fmt::count(value);
+    let text = if text.len() > width {
+        format!("{:.1e}", value as f64)
+    } else {
+        text
+    };
+    widgets::fixed(&text, width, true)
 }
 
 /// Maps bin values onto `0..=1` for the colormap.
@@ -384,12 +399,13 @@ fn heatmap(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     ex.viewport.set(Some((plot_area.width, plot_area.height)));
 
     let Some(h) = ex.frame.as_ref().and_then(|f| f.histogram.as_ref()) else {
-        widgets::empty_state(frame, plot_area, "querying…", "");
+        waiting_for_particles(app, frame, plot_area);
         return;
     };
     let plot = Plot { area: plot_area };
     let scale = Scale::new(h, ex.log_scale);
     let cmap = ex.colormap;
+    let plot_background = avatars::plot_background();
     let color_of =
         |bx: u16, by: u16| (h.count(bx, by) > 0).then(|| cmap.color(scale.t(h.value(bx, by))));
 
@@ -401,8 +417,8 @@ fn heatmap(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
             let bottom = color_of(bx, plot.by(h, cy * 2 + 1));
             if let Some(cell) = buf.cell_mut((plot_area.x + cx, plot_area.y + cy)) {
                 cell.set_char('▀')
-                    .set_fg(top.unwrap_or(theme::palette().surface))
-                    .set_bg(bottom.unwrap_or(theme::palette().surface));
+                    .set_fg(top.unwrap_or(plot_background))
+                    .set_bg(bottom.unwrap_or(plot_background));
             }
         }
     }
@@ -421,11 +437,33 @@ fn heatmap(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
             0.0
         };
         if let Some(cell) = buf.cell_mut((plot_area.x + cx, plot_area.y + cy)) {
+            let (foreground, background) = cmap.marker_colors(t);
             cell.set_char('◆')
-                .set_fg(cmap.contrast(t))
-                .set_bg(cmap.color(t))
+                .set_fg(foreground)
+                .set_bg(background)
                 .modifier
                 .insert(Modifier::BOLD);
+        }
+    }
+
+    if let Some((x, y)) = app.surface_pointer()
+        && plot_area.contains(Position::new(x, y))
+        && let Some(cell) = buf.cell_mut((x, y))
+    {
+        if cell.fg == cell.bg {
+            // A flat cell has no visible edge to underline. Keep its data
+            // background and place the pointer on it as a single small dot.
+            let bx = plot.bx(h, x - plot_area.x);
+            let by = plot.by(h, (y - plot_area.y) * 2 + 1);
+            let ink = if h.count(bx, by) == 0 {
+                theme::palette().text_dim
+            } else {
+                cmap.marker_colors(scale.t(h.value(bx, by))).0
+            };
+            cell.set_char('·').set_fg(ink);
+        } else {
+            cell.modifier.insert(Modifier::UNDERLINED);
+            cell.underline_color = theme::palette().border_focus;
         }
     }
 
@@ -458,6 +496,14 @@ fn heatmap(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         })
         .collect();
     frame.render_widget(Paragraph::new(y_lines), y_axis);
+    if let Some(last_frame) = app.particle_feed.last_received {
+        widgets::receipt_rail(
+            frame,
+            Rect::new(plot_area.x - 1, plot_area.y, 1, plot_area.height),
+            last_frame.elapsed(),
+            app.reduced_motion,
+        );
+    }
 
     let x_axis = Rect {
         x: plot_area.x,
@@ -467,19 +513,23 @@ fn heatmap(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     let lo = fmt::value(h.x_range.0, false);
     let hi = fmt::value(h.x_range.1, false);
     let name = ex.heat_x.name();
-    let gap = (x_axis.width as usize).saturating_sub(lo.len() + hi.len() + name.len());
+    let label_width = 9.min(usize::from(x_axis.width).saturating_sub(name.len()) / 2);
+    let middle = usize::from(x_axis.width).saturating_sub(label_width * 2);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(lo, theme::dim()),
-            Span::raw(" ".repeat(gap / 2)),
-            Span::styled(name, theme::title()),
-            Span::raw(" ".repeat(gap - gap / 2)),
-            Span::styled(hi, theme::dim()),
+            Span::styled(widgets::fixed(&lo, label_width, false), theme::dim()),
+            Span::styled(format!("{name:^middle$}"), theme::title()),
+            Span::styled(widgets::fixed(&hi, label_width, true), theme::dim()),
         ])),
         x_axis,
     );
 
     color_legend(frame, legend, &scale, cmap, h);
+    if !app.reduced_motion
+        && let Some(received) = app.particle_feed.last_received
+    {
+        super::motion::scan_edge(frame.buffer_mut(), plot_area, received.elapsed());
+    }
     hover_info(app, frame, info, &plot, h);
 }
 
@@ -510,7 +560,12 @@ fn heat_controls(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         if x + w > area.right() {
             break;
         }
-        b.render(frame, Rect::new(x, area.y, w, 1), app.mouse, hits);
+        b.render(
+            frame,
+            Rect::new(x, area.y, w, 1),
+            app.surface_pointer(),
+            hits,
+        );
         x += w + 1;
     }
 }
@@ -526,8 +581,10 @@ fn color_legend(frame: &mut Frame, area: Rect, scale: &Scale, cmap: Colormap, h:
     let lo = fmt::value(scale.at(0.0), scale.count);
     let hi = fmt::value(scale.at(1.0), scale.count);
     let suffix = if scale.log { " log" } else { "" };
-    let fixed = Y_LABEL_W as usize + hi.len() + 2 + suffix.len();
-    let bar_w = (area.width as usize).saturating_sub(fixed).max(1);
+    let endpoint =
+        9.min(usize::from(area.width).saturating_sub(Y_LABEL_W as usize + 2 + suffix.len()));
+    let fixed = Y_LABEL_W as usize + endpoint + 1 + suffix.len();
+    let bar_w = (area.width as usize).saturating_sub(fixed);
     let mut spans = vec![Span::styled(
         format!("{:>w$} ", lo, w = Y_LABEL_W as usize - 1),
         theme::dim(),
@@ -536,7 +593,10 @@ fn color_legend(frame: &mut Frame, area: Rect, scale: &Scale, cmap: Colormap, h:
         let t = i as f64 / (bar_w.max(2) - 1) as f64;
         spans.push(Span::styled("█", Style::new().fg(cmap.color(t))));
     }
-    spans.push(Span::styled(format!(" {hi}"), theme::dim()));
+    spans.push(Span::styled(
+        format!(" {}", widgets::fixed(&hi, endpoint, true)),
+        theme::dim(),
+    ));
     spans.push(Span::styled(suffix, theme::title()));
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -588,28 +648,17 @@ fn col_width(field: ParticleField) -> usize {
 fn table(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     let ex = &app.explorer;
     let Some(pf) = &ex.frame else {
-        let block = panel("Rows", false);
+        let block = widgets::table_panel("Rows", false);
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        widgets::empty_state(frame, inner, "querying…", "");
+        waiting_for_particles(app, frame, inner);
         return;
     };
-    let sort = match ex.query.sort {
-        Some((f, SortOrder::Desc)) => format!(" · by {f} ▼"),
-        Some((f, SortOrder::Asc)) => format!(" · by {f} ▲"),
-        None => String::new(),
-    };
-    let title = format!(
-        "{} · Rows {}–{} of {} matched{sort}",
-        pf.meta.label(),
-        ex.query.offset + u64::from(!pf.rows.is_empty()),
-        ex.query.offset + pf.rows.len() as u64,
-        fmt::count(pf.matched),
-    );
-    let block = panel(&title, true);
+    let title = format!("Particles · {}", pf.meta.label());
+    let block = widgets::table_panel(&title, true);
     let inner = block.inner(area);
     frame.render_widget(block, area);
-    if inner.height < 2 {
+    if inner.height < 3 {
         return;
     }
     if pf.rows.is_empty() {
@@ -636,46 +685,57 @@ fn table(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
     }
 
     let header_y = inner.y;
-    for &(field, x, w) in &cols {
+    for (index, &(field, x, w)) in cols.iter().enumerate() {
         let rect = Rect::new(inner.x + x, header_y, w - 1, 1);
         let arrow = match ex.query.sort {
             Some((f, SortOrder::Desc)) if f == field => "▼",
             Some((f, SortOrder::Asc)) if f == field => "▲",
             _ => "",
         };
-        let style = if !arrow.is_empty() {
-            theme::selected()
-        } else if hovered(app.mouse, rect) {
-            Style::new()
-                .bg(theme::palette().hover)
-                .fg(theme::palette().gold)
-                .add_modifier(Modifier::BOLD)
+        let selected = !arrow.is_empty();
+        let hover = hovered(app.surface_pointer(), rect);
+        let style = if selected || hover {
+            super::table_rules::heading().patch(avatars::row(selected, hover))
         } else {
-            theme::title()
+            super::table_rules::heading()
         };
         let text = format!("{arrow}{}", field.name());
         frame.render_widget(
             Paragraph::new(Span::styled(
-                format!("{text:>w$}", w = (w - 1) as usize),
+                super::table_rules::fit(&text, usize::from(w - 1), true),
                 style,
             )),
             rect,
         );
+        if index + 1 < cols.len() {
+            frame.render_widget(
+                Paragraph::new(super::table_rules::column(Style::default(), false)),
+                Rect::new(rect.right(), rect.y, 1, 1),
+            );
+        }
         hits.push(rect, Action::Explore(A::SortBy(field)));
     }
+    super::table_rules::header_rule(
+        frame,
+        Rect::new(area.x, header_y + 1, area.width, 1),
+        cols.iter()
+            .take(cols.len().saturating_sub(1))
+            .map(|&(_, x, w)| inner.x + x + w - 1),
+    );
 
     let swatch_scale = pf
         .stat(ex.heat_field)
         .map(|s| (s.min, s.max))
         .unwrap_or((0.0, 1.0));
-    let body = Rect::new(inner.x, inner.y + 1, inner.width, inner.height - 1);
+    let body = Rect::new(inner.x, inner.y + 2, inner.width, inner.height - 2);
     let height = body.height as usize;
     let offset = ex
         .table_viewport
         .range(ex.selected, pf.rows.len(), height)
         .start;
-    widgets::scrollbar(frame, area, pf.rows.len(), offset, height);
-    widgets::scrollbar_hits(area, pf.rows.len(), height, hits);
+    let scroll_area = super::table_rules::scroll_area(area, body);
+    widgets::scrollbar(frame, scroll_area, pf.rows.len(), offset, height);
+    widgets::scrollbar_hits(scroll_area, pf.rows.len(), height, hits);
     for (line, (i, row)) in pf
         .rows
         .iter()
@@ -685,31 +745,52 @@ fn table(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         .enumerate()
     {
         let rect = Rect::new(body.x, body.y + line as u16, body.width, 1);
-        let style = if i == ex.selected {
-            theme::selected()
-        } else if hovered(app.mouse, rect) {
-            Style::new()
-                .bg(theme::palette().hover)
-                .fg(theme::palette().text)
-        } else {
-            theme::base()
-        };
+        let selected = i == ex.selected;
+        let hover = hovered(app.surface_pointer(), rect);
+        let mut style = avatars::row(selected, hover);
+        if !selected && !hover && i % 2 != 0 {
+            style = style.bg(theme::palette().surface);
+        }
         let v = row.get(ex.heat_field);
         let (lo, hi) = swatch_scale;
         let t = if hi > lo { (v - lo) / (hi - lo) } else { 0.5 };
         let mut spans = vec![
             Span::styled("██", Style::new().fg(ex.colormap.color(t))),
-            Span::styled(" ", style),
+            Span::styled(avatars::selection_mark(selected), style),
         ];
-        for &(field, _, w) in &cols {
-            let text = fmt::value(row.get(field), field.is_integer());
-            spans.push(Span::styled(
-                format!("{text:>w$} ", w = (w - 1) as usize),
-                style,
-            ));
+        for (index, &(field, _, w)) in cols.iter().enumerate() {
+            let value = row.get(field);
+            let text = fmt::value(value, field.is_integer());
+            let width = usize::from(w - 1);
+            let text = if text.len() > width && value.is_finite() {
+                format!("{value:.1e}")
+            } else {
+                text
+            };
+            spans.push(Span::styled(widgets::fixed(&text, width, true), style));
+            if index + 1 < cols.len() {
+                spans.push(super::table_rules::column(style, selected || hover));
+            }
         }
         frame.render_widget(Paragraph::new(Line::from(spans)).style(style), rect);
         hits.push(rect, Action::SelectRow(i));
+    }
+}
+
+fn waiting_for_particles(app: &App, frame: &mut Frame, area: Rect) {
+    if app.explorer.loading {
+        let line = activity::waiting(
+            Pulse::ParticleScan,
+            app.uptime(),
+            app.reduced_motion,
+            "Scanning",
+        );
+        frame.render_widget(
+            Paragraph::new(line.centered()),
+            widgets::centered(area, area.width, 1),
+        );
+    } else {
+        widgets::empty_state(frame, area, "No particle data", "Run the query");
     }
 }
 
@@ -767,15 +848,7 @@ fn inspector(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         } else {
             "  "
         };
-        let style = if is_heat {
-            theme::selected()
-        } else if hovered(app.mouse, rect) {
-            Style::new()
-                .bg(theme::palette().hover)
-                .fg(theme::palette().text)
-        } else {
-            theme::base()
-        };
+        let style = avatars::row(is_heat, hovered(app.surface_pointer(), rect));
         let v = row.get(*field);
         let stat = pf.stat(*field);
         let t = stat.map_or(0.5, |s| {
@@ -809,5 +882,94 @@ fn inspector(app: &App, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
         }
         frame.render_widget(Paragraph::new(Line::from(spans)).style(style), rect);
         hits.push(rect, Action::Explore(A::HeatField(*field)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+
+    #[test]
+    fn live_counts_and_long_values_keep_particle_columns_anchored() {
+        let mut app = crate::app::testing::mock_app(3);
+        app.update(Action::CreateSession);
+        app.update(Action::GoTo(crate::app::Tab::Particles));
+        let mut terminal = Terminal::new(TestBackend::new(72, 28)).unwrap();
+        let mut hits = HitMap::default();
+        let mut draw = |app: &App| {
+            hits.clear();
+            terminal
+                .draw(|frame| crate::views::render(app, frame, &mut hits))
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        draw(&app);
+        app.tick();
+        app.tick();
+        let before = draw(&app);
+        let pf = app.explorer.frame.as_mut().unwrap();
+        pf.tick = 10_000_000_000;
+        pf.matched = 100_000_000;
+        pf.scanned = 900_000_000;
+        pf.rows[0].values[ParticleField::X.index()] = -1e-300;
+        let after = draw(&app);
+        let at = |buffer: &ratatui::buffer::Buffer, y, word: &str| {
+            let text: String = (0..72).map(|x| buffer[(x, y)].symbol()).collect();
+            text.find(word)
+        };
+        assert!(at(&before, 4, "matched").is_some());
+        assert_eq!(at(&before, 4, "matched"), at(&after, 4, "matched"));
+        let joints: Vec<u16> = (0..72)
+            .filter(|&x| before[(x, 8)].symbol() == "┼")
+            .collect();
+        assert!(!joints.is_empty());
+        for x in joints {
+            assert_eq!(after[(x, 8)].symbol(), "┼");
+            assert_eq!(before[(x, 9)].symbol(), "│");
+            assert_eq!(after[(x, 9)].symbol(), "│");
+        }
+    }
+
+    #[test]
+    fn heatmap_hover_marks_one_bin_without_recoloring_its_data() {
+        let mut app = crate::app::testing::mock_app(3);
+        app.update(Action::CreateSession);
+        app.update(Action::GoTo(crate::app::Tab::Particles));
+        let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
+        let mut hits = HitMap::default();
+        terminal
+            .draw(|frame| crate::views::render(&app, frame, &mut hits))
+            .unwrap();
+        app.tick();
+        app.tick();
+        hits.clear();
+        terminal
+            .draw(|frame| crate::views::render(&app, frame, &mut hits))
+            .unwrap();
+        let before = terminal.backend().buffer().clone();
+        let (x, y) = (0..48)
+            .flat_map(|y| (0..160).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                matches!(hits.at(x, y), Some(Action::Explore(A::Drill { .. })))
+                    && before[(x, y)].fg != before[(x, y)].bg
+                    && before[(x, y)].symbol() == "▀"
+            })
+            .expect("fixture should have painted heatmap bins");
+        let action = hits.at(x, y);
+        app.update(Action::Hover(x, y));
+        hits.clear();
+        terminal
+            .draw(|frame| crate::views::render(&app, frame, &mut hits))
+            .unwrap();
+        let hovered = &terminal.backend().buffer()[(x, y)];
+        assert!(hovered.modifier.contains(Modifier::UNDERLINED));
+        assert_eq!(
+            (hovered.fg, hovered.bg),
+            (before[(x, y)].fg, before[(x, y)].bg)
+        );
+        assert_eq!(hovered.symbol(), before[(x, y)].symbol());
+        assert_eq!(hits.at(x, y), action);
     }
 }

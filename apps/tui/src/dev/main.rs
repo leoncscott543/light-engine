@@ -1,5 +1,8 @@
 //! Development supervisor: watch, gracefully stop, rebuild, and relaunch the TUI.
 
+#[cfg(feature = "peer")]
+mod peer;
+mod studio;
 mod watch;
 
 use light_tui::build_status::{self, BuildState};
@@ -45,17 +48,23 @@ fn after_build(success: bool, changed: bool) -> BuildOutcome {
 
 fn build_command(root: &Path, target: &Path) -> Command {
     let mut command = Command::new(env!("CARGO"));
-    command.current_dir(root).args([
-        "build",
-        "--locked",
-        "-p",
-        "light_tui",
-        "--bin",
-        "light",
-        "--target-dir",
-    ]);
+    command
+        .current_dir(root)
+        .args(["build", "--locked", "-p", "light_tui"]);
+    #[cfg(feature = "peer")]
+    command.args(["--no-default-features", "--features", peer_feature()]);
+    command.args(["--bin", "light", "--target-dir"]);
     command.arg(target);
     command
+}
+
+#[cfg(feature = "peer")]
+fn peer_feature() -> &'static str {
+    if cfg!(feature = "peer-tls") {
+        "peer-tls"
+    } else {
+        "peer"
+    }
 }
 
 fn dashboard_command(binary: &Path, args: &[OsString], signal: &Path) -> Command {
@@ -63,7 +72,12 @@ fn dashboard_command(binary: &Path, args: &[OsString], signal: &Path) -> Command
     command
         .args(args)
         .env(reload::SIGNAL_ENV, signal)
-        .env(build_status::STATUS_ENV, signal.with_extension("status"));
+        .env(build_status::STATUS_ENV, signal.with_extension("status"))
+        .env(
+            "LIGHT_TUI_DEV_TITLE",
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("presentation/title.txt"),
+        )
+        .env("LIGHT_TUI_DEV_AUTO", signal.with_file_name("studio-auto"));
     command
 }
 
@@ -74,6 +88,7 @@ struct Session {
     state: Option<BuildState>,
     live_binary: Option<PathBuf>,
     prepared: Option<PathBuf>,
+    generation: u64,
 }
 
 enum ChildEvent {
@@ -92,6 +107,7 @@ impl Session {
             state: None,
             live_binary: None,
             prepared: None,
+            generation: 0,
         };
         session.clear_signal()?;
         Ok(session)
@@ -116,7 +132,21 @@ impl Session {
     fn launch(&mut self, binary: &Path, args: &[OsString]) -> io::Result<()> {
         self.clear_signal()?;
         self.stopping_since = None;
-        self.child = Some(dashboard_command(binary, args, &self.signal).spawn()?);
+        let deadline = Instant::now() + POLL;
+        loop {
+            match dashboard_command(binary, args, &self.signal).spawn() {
+                Err(error)
+                    if error.kind() == io::ErrorKind::ExecutableFileBusy
+                        && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                result => {
+                    self.child = Some(result?);
+                    break;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -130,11 +160,26 @@ impl Session {
     }
 
     fn launch_prepared(&mut self, binary: &Path, args: &[OsString]) -> io::Result<()> {
-        if let Some(previous) = self.live_binary.take() {
-            fs::remove_file(previous)?;
+        if let Err(error) = self.launch(binary, args) {
+            let _ = fs::remove_file(binary);
+            let Some(previous) = self.live_binary.clone() else {
+                return Err(error);
+            };
+            self.launch(&previous, args)?;
+            let directory = self.signal.parent().unwrap_or(Path::new(".")).to_path_buf();
+            record_failure(
+                self,
+                &directory,
+                &format!("cannot start candidate; restored the previous view: {error}"),
+            );
+            return Ok(());
         }
-        self.launch(binary, args)?;
-        self.live_binary = Some(binary.to_path_buf());
+        if let Some(previous) = self.live_binary.replace(binary.to_path_buf())
+            && let Err(error) = fs::remove_file(previous)
+        {
+            eprintln!("light-dev: cannot remove retired view: {error}");
+        }
+        self.generation += 1;
         Ok(())
     }
 
@@ -198,6 +243,8 @@ impl Drop for Session {
         for path in [
             Some(self.signal.with_extension("status")),
             Some(self.signal.with_extension("tmp")),
+            Some(self.signal.with_extension("views.json")),
+            Some(self.signal.with_extension("views.tmp")),
             self.live_binary.take(),
             self.prepared.take(),
         ]
@@ -216,6 +263,7 @@ impl Drop for Session {
 struct BuildJob {
     child: Child,
     obsolete: bool,
+    started: Instant,
 }
 
 impl Drop for BuildJob {
@@ -269,11 +317,35 @@ fn supervise_with(
     let mut session = Session::new(&target)?;
     let mut watcher = watch::Watcher::new(root.to_path_buf())?;
     let mut needs_build = true;
+    let mut manual = true;
     let mut building: Option<BuildJob> = None;
     let mut generation = 0;
+    let endpoint = args.windows(2).find_map(|pair| {
+        if pair[0] == "--connect" {
+            Some(pair[1].to_string_lossy().into_owned())
+        } else if pair[0] == "--connect-tls" {
+            Some("Mutual TLS".into())
+        } else {
+            None
+        }
+    });
+    let mut studio = studio::Studio::new(&target, endpoint.clone());
     loop {
         let changed = watcher.poll(Instant::now())?;
-        if changed || watcher.pending() {
+        let files = watcher.take_changes();
+        let view_changed = files.iter().any(|path| {
+            let path = path.strip_prefix(root).unwrap_or(path);
+            !path.starts_with("src")
+                && !path.starts_with("crates/mock")
+                && !path.starts_with("crates/bench")
+        });
+        studio.changes(files.iter().map(|file| {
+            file.strip_prefix(root)
+                .unwrap_or(file)
+                .to_string_lossy()
+                .into_owned()
+        }));
+        if (changed || watcher.pending()) && (endpoint.is_none() || view_changed) {
             needs_build = true;
             if let Some(job) = &mut building {
                 job.obsolete = true;
@@ -281,6 +353,10 @@ fn supervise_with(
             // Once shutdown is requested, the verified replacement is committed.
             // New edits schedule the next build but must not remove that lifeline.
             session.set_status(BuildState::Pending);
+        }
+        if studio.controls().unwrap_or(false) {
+            manual = true;
+            needs_build = true;
         }
 
         if let Some(event) = session.poll(Instant::now())? {
@@ -291,14 +367,18 @@ fn supervise_with(
                         session.launch_prepared(&path, args)?;
                     }
                 }
-                ChildEvent::Quit(status) => return Ok(child_exit(status)),
+                ChildEvent::Quit(status) => {
+                    let _ = studio.publish(session.state, session.generation, true);
+                    return Ok(child_exit(status));
+                }
             }
         }
 
         if let Some(job) = &mut building
             && let Some(status) = job.child.try_wait()?
         {
-            let obsolete = job.obsolete || watcher.pending();
+            let obsolete = job.obsolete;
+            let duration = job.started.elapsed();
             building = None;
             match after_build(status.success(), obsolete) {
                 BuildOutcome::Launch => {
@@ -311,6 +391,7 @@ fn supervise_with(
                     generation += 1;
                     match fs::copy(binary, &path) {
                         Ok(_) => {
+                            studio.completed("ready", duration);
                             session.set_status(BuildState::Success);
                             if session.child.is_some() {
                                 session.prepared = Some(path);
@@ -333,6 +414,7 @@ fn supervise_with(
                             }
                         }
                         Err(error) => {
+                            studio.completed("failed", duration);
                             record_failure(
                                 &mut session,
                                 &target,
@@ -342,22 +424,26 @@ fn supervise_with(
                     }
                 }
                 BuildOutcome::Wait if obsolete => {
+                    studio.completed("superseded", duration);
                     needs_build = true;
                     session.set_status(BuildState::Pending);
                 }
                 BuildOutcome::Wait => {
+                    studio.completed("failed", duration);
                     record_failure(&mut session, &target, "compilation failed");
                 }
             }
         }
 
         if needs_build
+            && (studio.auto || manual)
             && !watcher.pending()
             && building.is_none()
             && session.prepared.is_none()
             && session.stopping_since.is_none()
         {
             needs_build = false;
+            manual = false;
             session.set_status(BuildState::Compiling);
             if session.child.is_none() {
                 eprintln!(
@@ -370,6 +456,7 @@ fn supervise_with(
                     building = Some(BuildJob {
                         child,
                         obsolete: false,
+                        started: Instant::now(),
                     })
                 }
                 Err(error) => {
@@ -381,6 +468,7 @@ fn supervise_with(
                 }
             }
         }
+        let _ = studio.publish(session.state, session.generation, false);
         thread::sleep(POLL);
     }
 }
@@ -428,6 +516,21 @@ fn main() -> ExitCode {
         .parent()
         .and_then(Path::parent)
         .expect("TUI package must be inside the workspace's apps directory");
+    let _owner = match studio::lock(&root.join("target/simtui-dev")) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("light-dev: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    #[cfg(feature = "peer")]
+    let (args, _peer) = match peer::prepare(root, args) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("light-dev: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     match supervise(root, &args) {
         Ok(code) => code,
         Err(error) => {
@@ -496,19 +599,13 @@ mod tests {
         let command = build_command(root, &target);
         assert_eq!(command.get_current_dir(), Some(root));
         let args: Vec<_> = command.get_args().collect();
-        assert_eq!(
-            args,
-            [
-                OsString::from("build"),
-                OsString::from("--locked"),
-                OsString::from("-p"),
-                OsString::from("light_tui"),
-                OsString::from("--bin"),
-                OsString::from("light"),
-                OsString::from("--target-dir"),
-                target.into_os_string(),
-            ]
-        );
+        let mut expected = vec!["build", "--locked", "-p", "light_tui"];
+        #[cfg(feature = "peer")]
+        expected.extend(["--no-default-features", "--features", peer_feature()]);
+        expected.extend(["--bin", "light", "--target-dir"]);
+        let mut expected = expected.into_iter().map(OsString::from).collect::<Vec<_>>();
+        expected.push(target.into_os_string());
+        assert_eq!(args, expected);
     }
 
     #[test]
@@ -522,6 +619,18 @@ mod tests {
                 (
                     std::ffi::OsStr::new(build_status::STATUS_ENV),
                     Some(std::ffi::OsStr::new("reload.status"))
+                ),
+                (
+                    std::ffi::OsStr::new("LIGHT_TUI_DEV_AUTO"),
+                    Some(std::ffi::OsStr::new("studio-auto"))
+                ),
+                (
+                    std::ffi::OsStr::new("LIGHT_TUI_DEV_TITLE"),
+                    Some(
+                        Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("presentation/title.txt")
+                            .as_os_str()
+                    )
                 ),
                 (
                     std::ffi::OsStr::new(reload::SIGNAL_ENV),
@@ -687,6 +796,31 @@ mod tests {
     #[test]
     fn compiler_spawn_failure_leaves_the_current_dashboard_alive() {
         failure_scenario(Failure::Spawn);
+    }
+
+    #[test]
+    fn candidate_spawn_failure_restarts_last_good_view_without_advancing_generation() {
+        let mut session = session();
+        let directory = session.signal.parent().unwrap().to_path_buf();
+        let previous = directory.join(format!("previous{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(std::env::current_exe().unwrap(), &previous).unwrap();
+        session.live_binary = Some(previous.clone());
+        session.generation = 1;
+        let args = [
+            "--exact".into(),
+            "tests::dashboard_child".into(),
+            "--ignored".into(),
+        ];
+        session
+            .launch_prepared(&directory.join("missing"), &args)
+            .unwrap();
+        assert_eq!(session.state, Some(BuildState::Failed));
+        assert_eq!(session.generation, 1);
+        assert_eq!(session.live_binary.as_deref(), Some(previous.as_path()));
+        session.request_reload().unwrap();
+        assert!(matches!(wait_for_exit(&mut session), ChildEvent::Reload));
+        drop(session);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

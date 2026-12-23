@@ -1,23 +1,29 @@
 //! Root layout and dispatch to per-tab views.
 
+mod activity;
 mod benchmarks;
 mod build_indicator;
 mod charts;
 mod chrome;
 mod logs;
+mod motion;
 mod overview;
 mod particles;
 mod processes;
 mod simulation;
+pub(crate) mod table_rules;
 pub(crate) mod telemetry;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::widgets::Block;
 
+use crate::action::Action;
 use crate::app::{App, Tab};
 use crate::hit::HitMap;
 use crate::theme;
+
+pub(crate) use motion::Motion;
 
 pub fn render(app: &App, frame: &mut Frame, hits: &mut HitMap) {
     theme::using(app.theme, || render_inner(app, frame, hits));
@@ -37,35 +43,44 @@ fn render_inner(app: &App, frame: &mut Frame, hits: &mut HitMap) {
 
     chrome::header(app, frame, header, hits);
     chrome::instruments(app, frame, instruments, hits);
-    if area.width < 72 || area.height < 22 {
+    let fits_laboratory = area.width >= 72 && area.height >= 22;
+    if fits_laboratory {
+        match app.tab {
+            Tab::Overview => overview::render(app, frame, body, hits),
+            Tab::Simulation => simulation::render(app, frame, body, hits),
+            Tab::Particles => particles::render(app, frame, body, hits),
+            Tab::Benchmarks => benchmarks::render(app, frame, body, hits),
+            Tab::Processes => processes::render(app, frame, body, hits),
+            Tab::Logs => logs::render(app, frame, body, hits),
+            Tab::Telemetry => telemetry::render(app, frame, body, hits),
+        }
+    } else {
         crate::widgets::empty_state(
             frame,
             body,
             "LIGHT · laboratory dashboard",
-            "resize to at least 72 × 22 · t theme · q quit",
+            "resize to at least 72 × 22 · p theme · q quit",
         );
-        chrome::footer(app, frame, footer, hits);
-        if app.inspector.open {
-            crate::inspection::render(&app.inspector, frame, area, hits);
-        }
-        return;
-    }
-    match app.tab {
-        Tab::Overview => overview::render(app, frame, body, hits),
-        Tab::Simulation => simulation::render(app, frame, body, hits),
-        Tab::Particles => particles::render(app, frame, body, hits),
-        Tab::Benchmarks => benchmarks::render(app, frame, body, hits),
-        Tab::Processes => processes::render(app, frame, body, hits),
-        Tab::Logs => logs::render(app, frame, body, hits),
-        Tab::Telemetry => telemetry::render(app, frame, body, hits),
     }
     chrome::footer(app, frame, footer, hits);
+    app.motion
+        .borrow_mut()
+        .paint(app, frame.buffer_mut(), body, hits);
 
-    if app.show_help {
-        chrome::help(frame, area, hits);
+    if app.show_help && fits_laboratory {
+        chrome::help(app, frame, area, hits);
     }
     if app.inspector.open {
-        crate::inspection::render(&app.inspector, frame, area, hits);
+        crate::inspection::render(&app.inspector, frame, area, app.mouse, hits);
+    }
+    app.motion
+        .borrow_mut()
+        .paint_overlay(app, frame.buffer_mut(), hits);
+    if let Some((x, y)) = app.mouse
+        && matches!(hits.at(x, y), Some(Action::ScrollTo(_)))
+        && let Some(cell) = frame.buffer_mut().cell_mut((x, y))
+    {
+        cell.set_style(crate::avatars::scrollbar_hover());
     }
 }
 
@@ -113,15 +128,45 @@ mod tests {
 
     #[test]
     fn tabs_are_clickable() {
-        let app = crate::app::testing::mock_app(3);
-        let hits = draw(&app, 160, 48);
-        let mut found = 0;
-        for x in 0..160 {
-            if let Some(Action::GoTo(_)) = hits.at(x, 0) {
-                found += 1;
+        let mut app = crate::app::testing::mock_app(3);
+        app.build_state = crate::build_status::BuildState::Unavailable;
+        for width in [72, 120, 160] {
+            let hits = draw(&app, width, 48);
+            for tab in Tab::ALL {
+                assert!(
+                    (0..width).any(|x| hits.at(x, 0) == Some(Action::GoTo(tab))),
+                    "{tab:?} must be reachable at {width} columns",
+                );
             }
         }
-        assert!(found > 0, "header registers tab hit regions");
+    }
+
+    #[test]
+    fn selected_tab_hover_preserves_selection_and_respects_overlay_precedence() {
+        let mut app = crate::app::testing::mock_app(3);
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        let mut hits = HitMap::default();
+        terminal.draw(|f| render(&app, f, &mut hits)).unwrap();
+        let x = (0..120)
+            .find(|x| hits.at(*x, 0) == Some(Action::GoTo(Tab::Overview)))
+            .unwrap();
+        let selected = terminal.backend().buffer()[(x, 0)].clone();
+        assert_eq!(selected.symbol(), "│");
+
+        app.update(Action::Hover(x, 0));
+        hits.clear();
+        terminal.draw(|f| render(&app, f, &mut hits)).unwrap();
+        let hovered = &terminal.backend().buffer()[(x, 0)];
+        assert_ne!(hovered.bg, selected.bg);
+        assert_eq!(hovered.symbol(), selected.symbol());
+        assert_eq!(hits.at(x, 0), Some(Action::GoTo(Tab::Overview)));
+        assert_eq!(app.tab, Tab::Overview);
+
+        app.update(Action::ToggleHelp);
+        hits.clear();
+        terminal.draw(|f| render(&app, f, &mut hits)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(x, 0)], selected);
+        assert_eq!(hits.at(x, 0), Some(Action::CloseOverlay));
     }
 
     #[test]
@@ -247,7 +292,14 @@ mod tests {
                         .draw(|f| render(&app, f, &mut HitMap::default()))
                         .unwrap();
                     let before = terminal.backend().buffer().clone();
-                    let expected = crate::theme::using(theme, || crate::theme::palette().bg);
+                    let expected = crate::theme::using(theme, || {
+                        let palette = crate::theme::palette();
+                        if tab == Tab::Telemetry {
+                            palette.raised
+                        } else {
+                            palette.bg
+                        }
+                    });
                     assert_eq!(before[(0, 2)].bg, expected);
                     app.sim.snapshot.as_mut().unwrap().tick = 10_000_000;
                     app.sim.snapshot.as_mut().unwrap().perf.particles_per_sec = 1e12;
@@ -285,11 +337,33 @@ mod tests {
         }
         app.update(Action::CreateSession);
         app.update(Action::GoTo(Tab::Telemetry));
+        app.update(Action::ShowDataDetails(true));
         let hits = draw(&app, 80, 24);
-        assert!((0..24).any(|y| matches!(hits.at(79, y), Some(Action::ScrollTo(_)))));
+        use crate::action::{DataSection, DataSource};
+        for section in [
+            DataSection::Timing,
+            DataSection::Delivery,
+            DataSection::Source,
+            DataSection::Fields,
+        ] {
+            assert!(
+                (1..24)
+                    .any(|y| (0..80)
+                        .any(|x| hits.at(x, y) == Some(Action::ShowDataSection(section))))
+            );
+        }
+        app.update(Action::ShowDataSection(DataSection::Source));
+        let hits = draw(&app, 80, 22);
+        assert!((1..22).any(|y| {
+            (0..80).any(|x| hits.at(x, y) == Some(Action::ShowDataSource(DataSource::Particles)))
+        }));
+        assert!((0..22).any(|y| matches!(hits.at(79, y), Some(Action::ScrollTo(_)))));
         app.update(Action::End);
         let at_end = app.telemetry_scroll;
+        assert!(at_end > 0);
         app.update(Action::Up);
-        assert_eq!(app.telemetry_scroll, at_end.saturating_sub(1));
+        assert_eq!(app.telemetry_scroll, at_end - 1);
+        app.update(Action::ShowDataSource(DataSource::Particles));
+        assert_eq!(app.telemetry_scroll, 0);
     }
 }

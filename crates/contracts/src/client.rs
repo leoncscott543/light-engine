@@ -7,6 +7,7 @@ use crate::log::LogEntry;
 use crate::process::ProcessInfo;
 use crate::sim::{SimCommand, SimSnapshot};
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BackendKind {
     /// Synthetic data stand-in.
@@ -27,6 +28,7 @@ impl fmt::Display for BackendKind {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendInfo {
     pub name: String,
@@ -35,6 +37,7 @@ pub struct BackendInfo {
 }
 
 /// Asynchronous notifications produced by a simulation backend.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendEvent {
     /// One or more steps completed; carries the latest state.

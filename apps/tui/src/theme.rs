@@ -3,9 +3,12 @@ use light_contracts::{LogLevel, ProcessState, SimStatus};
 use ratatui::style::{Color, Modifier, Style};
 use std::cell::Cell;
 
+mod presets;
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Theme {
     #[default]
+    Paper,
     DarkLab,
     Spectrum,
     Blue,
@@ -14,8 +17,23 @@ pub enum Theme {
     Graphite,
 }
 
+struct Definition {
+    name: &'static str,
+    light: bool,
+    palette: Palette,
+    build: Option<BuildAccents>,
+}
+
+#[derive(Clone, Copy)]
+pub struct BuildAccents {
+    pub working: Color,
+    pub ready: Color,
+    pub failed: Color,
+}
+
 impl Theme {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
+        Self::Paper,
         Self::DarkLab,
         Self::Spectrum,
         Self::Blue,
@@ -23,25 +41,43 @@ impl Theme {
         Self::Sage,
         Self::Graphite,
     ];
-    pub fn name(self) -> &'static str {
+
+    fn definition(self) -> &'static Definition {
         match self {
-            Self::DarkLab => "dark-lab",
-            Self::Spectrum => "spectrum",
-            Self::Blue => "blue",
-            Self::Amber => "amber",
-            Self::Sage => "sage",
-            Self::Graphite => "graphite",
+            Self::Paper => &presets::PAPER,
+            Self::DarkLab => &presets::DARK_LAB,
+            Self::Spectrum => &presets::SPECTRUM,
+            Self::Blue => &presets::BLUE,
+            Self::Amber => &presets::AMBER,
+            Self::Sage => &presets::SAGE,
+            Self::Graphite => &presets::GRAPHITE,
         }
     }
-    pub fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|t| t.name() == value)
+
+    pub fn name(self) -> &'static str {
+        self.definition().name
     }
+
+    #[cfg(any(not(target_os = "ios"), test))]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|theme| theme.name() == value)
+    }
+
     pub fn cycle(self, delta: i32) -> Self {
         let i = Self::ALL.iter().position(|t| *t == self).unwrap_or(0) as i32;
         Self::ALL[(i + delta).rem_euclid(Self::ALL.len() as i32) as usize]
     }
+
+    /// Switch the primary light and dark modes. Accent presets return to Paper.
+    pub const fn toggle_primary(self) -> Self {
+        match self {
+            Self::Paper => Self::DarkLab,
+            _ => Self::Paper,
+        }
+    }
+
     pub fn is_light(self) -> bool {
-        !matches!(self, Self::DarkLab | Self::Spectrum)
+        self.definition().light
     }
 }
 
@@ -52,11 +88,14 @@ pub struct Palette {
     pub raised: Color,
     pub border: Color,
     pub border_focus: Color,
+    pub table_rule: Color,
+    pub table_rule_active: Color,
     pub accent: Color,
     pub honey: Color,
     pub gold: Color,
     pub select: Color,
     pub hover: Color,
+    pub hover_selected: Color,
     pub text: Color,
     pub text_dim: Color,
     pub text_faint: Color,
@@ -65,10 +104,10 @@ pub struct Palette {
     pub err: Color,
 }
 
-fn rgb(c: u32) -> Color {
+const fn rgb(c: u32) -> Color {
     Color::Rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
-thread_local! { static ACTIVE: Cell<Theme> = const { Cell::new(Theme::DarkLab) }; }
+thread_local! { static ACTIVE: Cell<Theme> = const { Cell::new(Theme::Paper) }; }
 
 pub fn using<T>(theme: Theme, render: impl FnOnce() -> T) -> T {
     struct Reset(Theme);
@@ -86,69 +125,11 @@ pub fn current() -> Theme {
 }
 
 pub fn palette() -> Palette {
-    let theme = current();
-    let values = match theme {
-        Theme::DarkLab => [
-            0x0c121b, 0x121d2a, 0x1a293b, 0x3c526b, 0x60c5e8, 0x1c4356, 0xafb9fa, 0x60c5e8,
-            0x213e57, 0x1c3045, 0xe3edf7, 0xa6b6ca, 0x7e91ab, 0x73d6b2, 0xf3ca78, 0xff8c9b,
-        ],
-        Theme::Spectrum => [
-            0x11101c, 0x1c192d, 0x28223f, 0x594c79, 0xc3a0ff, 0x44315e, 0x63dddf, 0xc3a0ff,
-            0x493367, 0x35294d, 0xf0eafa, 0xbeb0d7, 0x9584b3, 0x8fdfac, 0xffcc78, 0xff8fab,
-        ],
-        Theme::Blue => [
-            0xf4f8fc, 0xe9f0f8, 0xdbe7f4, 0x97b1cc, 0x315f8c, 0xc9dcef, 0x315f8c, 0x315f8c,
-            0xc9dcef, 0xddeaf7, 0x19344f, 0x496683, 0x607c98, 0x315f8c, 0x315f8c, 0x19344f,
-        ],
-        Theme::Amber => [
-            0xfbf7ec, 0xf3ead7, 0xeaddbd, 0xb5a071, 0x775818, 0xe6d4a8, 0x775818, 0x775818,
-            0xe6d4a8, 0xf0e3c3, 0x443517, 0x76613b, 0x88734e, 0x775818, 0x775818, 0x443517,
-        ],
-        Theme::Sage => [
-            0xf3f8f3, 0xe6eee6, 0xd6e4d7, 0x94ac98, 0x365e43, 0xc9dfcd, 0x365e43, 0x365e43,
-            0xc9dfcd, 0xddeade, 0x233e2c, 0x506b57, 0x667f6d, 0x365e43, 0x365e43, 0x233e2c,
-        ],
-        Theme::Graphite => [
-            0xf7f8f8, 0xeceeee, 0xdde1e2, 0xa1aaad, 0x45565e, 0xd2dade, 0x45565e, 0x45565e,
-            0xd2dade, 0xe1e6e8, 0x26373e, 0x55666d, 0x6d7c83, 0x45565e, 0x45565e, 0x26373e,
-        ],
-    };
-    let [
-        bg,
-        surface,
-        raised,
-        border,
-        border_focus,
-        accent,
-        honey,
-        gold,
-        select,
-        hover,
-        text,
-        text_dim,
-        text_faint,
-        ok,
-        warn,
-        err,
-    ] = values.map(rgb);
-    Palette {
-        bg,
-        surface,
-        raised,
-        border,
-        border_focus,
-        accent,
-        honey,
-        gold,
-        select,
-        hover,
-        text,
-        text_dim,
-        text_faint,
-        ok,
-        warn,
-        err,
-    }
+    current().definition().palette
+}
+
+pub fn build_accents() -> Option<BuildAccents> {
+    current().definition().build
 }
 
 pub fn base() -> Style {
@@ -191,10 +172,7 @@ pub fn selected() -> Style {
 }
 
 pub fn key_hint() -> Style {
-    Style::new()
-        .fg(palette().bg)
-        .bg(palette().gold)
-        .add_modifier(Modifier::BOLD)
+    crate::avatars::keycap()
 }
 
 pub fn sim_status(status: &SimStatus) -> Style {
@@ -212,7 +190,7 @@ pub fn process_state(state: &ProcessState) -> Style {
     let color = match state {
         ProcessState::Idle => palette().text_dim,
         ProcessState::Running => palette().ok,
-        ProcessState::Stopped => palette().text_faint,
+        ProcessState::Stopped => palette().err,
         ProcessState::Failed(_) => palette().err,
     };
     Style::new().fg(color)
@@ -228,7 +206,7 @@ pub fn log_level(level: LogLevel) -> Style {
     }
 }
 
-/// Green-ish when small, amber then burnt orange as the error grows.
+/// Apply semantic emphasis as the relative error increases.
 pub fn energy_error(rel: f64) -> Style {
     let color = if rel < 1e-6 {
         palette().ok
@@ -259,7 +237,19 @@ mod tests {
             });
             assert_eq!(current(), Theme::default());
         }
-        assert_eq!(Theme::default().cycle(6), Theme::default());
+        assert_eq!(
+            Theme::default().cycle(Theme::ALL.len() as i32),
+            Theme::default()
+        );
         assert!(Theme::parse("not-a-theme").is_none());
+    }
+
+    #[test]
+    fn primary_toggle_swaps_light_and_dark_and_returns_from_accent_presets() {
+        assert_eq!(Theme::Paper.toggle_primary(), Theme::DarkLab);
+        assert_eq!(Theme::DarkLab.toggle_primary(), Theme::Paper);
+        for theme in Theme::ALL.into_iter().skip(2) {
+            assert_eq!(theme.toggle_primary(), Theme::Paper);
+        }
     }
 }

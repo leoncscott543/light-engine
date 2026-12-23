@@ -2,6 +2,7 @@ use std::fmt;
 use std::time::Duration;
 
 /// Stable benchmark identifier, e.g. `"kernel/integrate_aosoa"`.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BenchId(pub String);
 
@@ -17,6 +18,7 @@ impl fmt::Display for BenchId {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BenchDescriptor {
     /// Workload origin. `timing` may be live even for a mock workload.
@@ -27,6 +29,7 @@ pub struct BenchDescriptor {
     pub description: String,
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BenchRunConfig {
     pub warmup_iters: u32,
@@ -46,6 +49,7 @@ impl Default for BenchRunConfig {
 }
 
 /// Summary statistics over a set of timing samples.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BenchStats {
     pub count: usize,
@@ -92,6 +96,7 @@ fn percentile(sorted: &[Duration], q: f64) -> Duration {
 }
 
 /// Progress of a benchmark run.
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum BenchEvent {
     Started {
@@ -138,6 +143,7 @@ impl BenchEvent {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BenchError {
     Unknown(BenchId),

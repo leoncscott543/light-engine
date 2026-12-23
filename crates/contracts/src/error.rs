@@ -1,6 +1,7 @@
 use std::fmt;
 
 /// Errors from a [`crate::SimClient`].
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientError {
     /// The command requires an active simulation session.

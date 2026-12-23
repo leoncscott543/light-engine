@@ -3,8 +3,7 @@
 use std::cell::Cell;
 
 use light_contracts::{
-    Binary64, BitPattern, DataOrigin, ObservationMeta, ParticleField, ParticleFrame, Provenance,
-    SimSnapshot,
+    Binary64, BitPattern, ObservationMeta, ParticleField, ParticleFrame, SimSnapshot,
 };
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -13,9 +12,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use crate::action::Action;
+use crate::avatars;
 use crate::hit::HitMap;
 use crate::theme;
-use crate::widgets::{self, panel};
+use crate::widgets::{self, Button, panel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Source {
@@ -208,25 +208,24 @@ impl Inspector {
     }
 }
 
-fn origin(provenance: &Provenance) -> Style {
-    Style::new().fg(match provenance.origin {
-        DataOrigin::Live => theme::palette().ok,
-        DataOrigin::Mock => theme::palette().warn,
-        DataOrigin::Replay => theme::palette().honey,
-        DataOrigin::Unknown => theme::palette().text_dim,
-    })
-}
-
 fn details(inspector: &Inspector, capture: &Capture, value: &Value) -> Vec<Line<'static>> {
     let provenance = capture.meta.field(&value.path);
     let mut lines = vec![
         Line::styled(value.path.clone(), theme::title()),
         Line::styled(
             format!("{} / {}", provenance.origin, provenance.quality),
-            origin(provenance),
+            avatars::origin(provenance.origin),
         ),
-        Line::raw(format!("decimal  {}", value.decimal)),
-        Line::raw(format!("hex      0x{}", value.bits.hex())),
+        widgets::kv(
+            "decimal",
+            Span::styled(value.decimal.clone(), theme::value()),
+            11,
+        ),
+        widgets::kv(
+            "hex",
+            Span::styled(format!("0x{}", value.bits.hex()), theme::value()),
+            11,
+        ),
         Line::styled(
             if value.binary64.is_some() {
                 "binary64 / IEEE-754".into()
@@ -267,7 +266,7 @@ fn details(inspector: &Inspector, capture: &Capture, value: &Value) -> Vec<Line<
                 .collect();
             lines.push(Line::styled(
                 format!("        {markers}"),
-                origin(provenance),
+                avatars::changed_bit(),
             ));
         }
     }
@@ -285,26 +284,29 @@ fn details(inspector: &Inspector, capture: &Capture, value: &Value) -> Vec<Line<
             .join(" ")
     };
     lines.push(Line::raw(format!(
-        "LE bytes {}",
+        "LE bytes   {}",
         bytes(value.bits.le_bytes().to_vec())
     )));
     lines.push(Line::raw(format!(
-        "BE bytes {}",
+        "BE bytes   {}",
         bytes(value.bits.le_bytes().iter().copied().rev().collect())
     )));
-    lines.push(Line::styled(
-        "Byte orders above are explicit encodings.",
-        theme::dim(),
+    lines.push(Line::styled("Source", theme::title()));
+    lines.push(widgets::kv("producer", provenance.producer.clone(), 11));
+    lines.push(widgets::kv(
+        "version",
+        provenance.producer_version.clone(),
+        11,
     ));
-    lines.push(Line::raw(format!("producer {}", provenance.producer)));
-    lines.push(Line::raw(format!(
-        "version  {}",
-        provenance.producer_version
-    )));
-    lines.push(Line::raw(format!(
-        "model    {}",
-        provenance.model.as_deref().unwrap_or("unspecified")
-    )));
+    lines.push(widgets::kv(
+        "model",
+        provenance
+            .model
+            .as_deref()
+            .unwrap_or("unspecified")
+            .to_owned(),
+        11,
+    ));
     let unit = capture
         .meta
         .fields
@@ -318,22 +320,28 @@ fn details(inspector: &Inspector, capture: &Capture, value: &Value) -> Vec<Line<
         })
         .max_by_key(|field| field.path.len())
         .map_or("unspecified", |field| field.unit.as_str());
-    lines.push(Line::raw(format!("unit     {unit}")));
-    lines.push(Line::raw(format!(
-        "seed     {}",
+    lines.push(widgets::kv("unit", unit.to_owned(), 11));
+    lines.push(widgets::kv(
+        "seed",
         provenance
             .seed
-            .map_or_else(|| "unspecified".into(), |seed| format!("0x{seed:x}"))
-    )));
-    lines.push(Line::raw(format!(
-        "lineage  {}",
+            .map_or_else(|| "unspecified".into(), |seed| format!("0x{seed:x}")),
+        11,
+    ));
+    lines.push(widgets::kv(
+        "lineage",
         if provenance.lineage.is_empty() {
             "unreported".into()
         } else {
             provenance.lineage.join(" -> ")
-        }
-    )));
-    lines.push(Line::raw(format!("validation {}", capture.meta.validation)));
+        },
+        11,
+    ));
+    lines.push(widgets::kv(
+        "validation",
+        capture.meta.validation.clone(),
+        11,
+    ));
     lines.push(Line::styled(
         "Register capture: unavailable; no collector connected.",
         theme::dim(),
@@ -353,39 +361,55 @@ fn wrap_details(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
     }
     let mut wrapped = Vec::new();
     for line in lines {
-        let mut text = String::new();
+        let mut spans = Vec::new();
         let mut used = 0;
-        for ch in line.to_string().chars().filter(|ch| !ch.is_control()) {
-            let cells = Span::raw(ch.to_string()).width();
-            if used + cells > usize::from(width) && !text.is_empty() {
-                wrapped.push(Line::styled(std::mem::take(&mut text), line.style));
-                used = 0;
-            }
-            if cells > usize::from(width) {
-                text.push('?');
-                used += 1;
-            } else {
+        for span in line.spans {
+            let mut text = String::new();
+            for ch in span.content.chars().filter(|ch| !ch.is_control()) {
+                let mut cells = Span::raw(ch.to_string()).width();
+                let ch = if cells > usize::from(width) {
+                    cells = 1;
+                    '?'
+                } else {
+                    ch
+                };
+                if used + cells > usize::from(width) {
+                    if !text.is_empty() {
+                        spans.push(Span::styled(std::mem::take(&mut text), span.style));
+                    }
+                    wrapped.push(Line::from(std::mem::take(&mut spans)).style(line.style));
+                    used = 0;
+                }
                 text.push(ch);
                 used += cells;
             }
+            if !text.is_empty() {
+                spans.push(Span::styled(text, span.style));
+            }
         }
-        wrapped.push(Line::styled(text, line.style));
+        wrapped.push(Line::from(spans).style(line.style));
     }
     wrapped
 }
 
-pub fn render(inspector: &Inspector, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
+pub fn render(
+    inspector: &Inspector,
+    frame: &mut Frame,
+    area: Rect,
+    mouse: Option<(u16, u16)>,
+    hits: &mut HitMap,
+) {
     // All clicks outside/inside the overlay are consumed, never sent through
     // to simulation controls underneath it.
     hits.push(area, Action::CloseOverlay);
     let popup = widgets::centered(area, 112, 40);
     frame.render_widget(Clear, popup);
-    let block = panel("Exact value inspector / frozen capture", true);
+    let block = panel("Inspect · frozen", true);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     hits.push(popup, Action::Noop);
     let [metadata, content, keys] = Layout::vertical([
-        Constraint::Length(4),
+        Constraint::Length(3),
         Constraint::Min(0),
         Constraint::Length(2),
     ])
@@ -394,7 +418,7 @@ pub fn render(inspector: &Inspector, frame: &mut Frame, area: Rect, hits: &mut H
         frame.render_widget(Paragraph::new(if inspector.particle {
             "No selected particle capture. Open Particles, obtain a completed frame, then press i."
         } else { "No simulation capture. Create a session, then press Enter to inspect it." }).wrap(Wrap { trim: false }), content);
-        render_keys(frame, keys);
+        render_controls(frame, keys, mouse, false, hits);
         return;
     };
     let source = match capture.source {
@@ -405,13 +429,16 @@ pub fn render(inspector: &Inspector, frame: &mut Frame, area: Rect, hits: &mut H
         Paragraph::new(vec![
             Line::styled(
                 format!(
-                    "FROZEN  {source}  tick {}  seq {}  schema {}",
-                    capture.tick, capture.meta.sequence, capture.meta.schema_version
+                    "FROZEN  {}  tick {}",
+                    widgets::fixed(&source, 14, false),
+                    capture.tick,
                 ),
                 theme::title(),
             ),
             Line::raw(format!(
-                "run {}",
+                "Seq {}  ·  Schema {}  ·  Run {}",
+                capture.meta.sequence,
+                capture.meta.schema_version,
                 capture
                     .meta
                     .provenance
@@ -420,25 +447,41 @@ pub fn render(inspector: &Inspector, frame: &mut Frame, area: Rect, hits: &mut H
                     .unwrap_or("unreported; deltas disabled")
             )),
             Line::styled(
-                "Enter samples once. Backend execution continues while you inspect.",
-                theme::dim(),
-            ),
-            Line::styled(
-                "Register evidence requires a collector with execution context and capture method.",
+                "Refresh samples once. The simulation keeps running.",
                 theme::dim(),
             ),
         ]),
         metadata,
     );
-    let [list, detail] = if content.width >= 78 {
-        Layout::horizontal([Constraint::Length(34), Constraint::Min(0)]).areas(content)
+    let [list, detail] = if content.width >= 64 {
+        let list_width = if content.width >= 100 { 34 } else { 25 };
+        Layout::horizontal([Constraint::Length(list_width), Constraint::Min(0)]).areas(content)
     } else {
-        Layout::vertical([Constraint::Length(5), Constraint::Min(0)]).areas(content)
+        Layout::vertical([Constraint::Length(7), Constraint::Min(0)]).areas(content)
     };
-    let list_block = panel("Fields / origin", true);
+    let list_block = panel("Fields", true);
     let list_inner = list_block.inner(list);
     frame.render_widget(list_block, list);
-    let height = usize::from(list_inner.height);
+    let [heading, rule, rows] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(list_inner);
+    let field_width = usize::from(heading.width.saturating_sub(8));
+    let divider = heading.x + field_width as u16;
+    let labels = Line::from(vec![
+        Span::styled(widgets::fixed("Field", field_width, false), theme::title()),
+        crate::views::table_rules::column(Style::default(), false),
+        Span::styled(" Source", theme::title()),
+    ]);
+    frame.render_widget(Paragraph::new(labels), heading);
+    crate::views::table_rules::header_rule(
+        frame,
+        Rect::new(list.x, rule.y, list.width, rule.height),
+        [divider],
+    );
+    let height = usize::from(rows.height);
     let range = inspector
         .viewport
         .range(inspector.selected, capture.values.len(), height);
@@ -451,30 +494,31 @@ pub fn render(inspector: &Inspector, frame: &mut Frame, area: Rect, hits: &mut H
         .take(height)
         .map(|(index, value)| {
             let provenance = capture.meta.field(&value.path);
-            let style = if index == inspector.selected {
-                theme::selected()
-            } else {
-                theme::base()
-            };
-            let row = Rect::new(
-                list_inner.x,
-                list_inner.y + (index - offset) as u16,
-                list_inner.width,
-                1,
-            );
+            let row = Rect::new(rows.x, rows.y + (index - offset) as u16, rows.width, 1);
+            let selected = index == inspector.selected;
+            let hovered = widgets::hovered(mouse, row);
+            let style = avatars::row(selected, hovered);
             hits.push(row, Action::InspectSelect(index));
             Line::from(vec![
-                Span::styled(format!("{:<24.24} ", value.path), style),
+                Span::raw(widgets::fixed(&value.path, field_width, false)),
+                crate::views::table_rules::column(style, selected || hovered),
                 Span::styled(
-                    provenance.origin.to_string(),
-                    style.patch(origin(provenance)),
+                    format!(" {}", provenance.origin),
+                    avatars::origin(provenance.origin),
                 ),
             ])
+            .style(style)
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), list_inner);
-    widgets::scrollbar(frame, list, capture.values.len(), offset, height);
-    let detail_block = panel("Representation & provenance", false);
+    frame.render_widget(Paragraph::new(lines), rows);
+    widgets::scrollbar(
+        frame,
+        crate::views::table_rules::scroll_area(list, rows),
+        capture.values.len(),
+        offset,
+        height,
+    );
+    let detail_block = panel("Value & source", false);
     let detail_inner = detail_block.inner(detail);
     frame.render_widget(detail_block, detail);
     if let Some(value) = capture.values.get(inspector.selected) {
@@ -499,27 +543,48 @@ pub fn render(inspector: &Inspector, frame: &mut Frame, area: Rect, hits: &mut H
             detail_inner,
         );
     }
-    render_keys(frame, keys);
+    render_controls(frame, keys, mouse, inspector.detail_max.get() > 0, hits);
 }
 
-fn render_keys(frame: &mut Frame, area: Rect) {
+fn render_controls(
+    frame: &mut Frame,
+    area: Rect,
+    mouse: Option<(u16, u16)>,
+    can_scroll: bool,
+    hits: &mut HitMap,
+) {
+    let [buttons, legend] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+    widgets::button_row(
+        frame,
+        buttons,
+        &[
+            Button::new("Close", Action::CloseOverlay).key("Esc"),
+            Button::new("Refresh", Action::InspectRefresh).key("Enter"),
+            Button::new("Source", Action::InspectSource).key("p"),
+            Button::new("Detail ↑", Action::InspectScroll(-1))
+                .key("[")
+                .enabled(can_scroll),
+            Button::new("Detail ↓", Action::InspectScroll(1))
+                .key("]")
+                .enabled(can_scroll),
+        ],
+        mouse,
+        hits,
+    );
     frame.render_widget(
-        Paragraph::new(vec![
-            Line::styled(
-                "up/down fields  [/] detail scroll  Enter refresh  p source",
-                theme::dim(),
-            ),
-            Line::styled(
-                "i / Esc close  |  ? = unobserved bit  ^ = changed known bit",
-                theme::dim(),
-            ),
-        ]),
-        area,
+        Paragraph::new(Line::styled(
+            "? = unobserved bit  ^ = changed known bit",
+            theme::dim(),
+        )),
+        legend,
     );
 }
 
 #[cfg(test)]
 mod tests {
+    use light_contracts::Provenance;
+
     use super::*;
     use light_contracts::{SimClient, SimCommand, SimConfig};
     use light_mock::MockClient;
@@ -594,9 +659,44 @@ mod tests {
             let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
             let mut hits = HitMap::default();
             terminal
-                .draw(|frame| render(&inspector, frame, frame.area(), &mut hits))
+                .draw(|frame| render(&inspector, frame, frame.area(), None, &mut hits))
                 .unwrap();
             assert!(hits.at(0, 0).is_some());
+        }
+    }
+
+    #[test]
+    fn inspector_rows_and_controls_follow_the_pointer() {
+        let mut inspector = Inspector::default();
+        inspector.refresh(Some(&snapshot()), None, 0);
+        let mut terminal = Terminal::new(TestBackend::new(112, 40)).unwrap();
+        let mut hits = HitMap::default();
+        terminal
+            .draw(|frame| render(&inspector, frame, frame.area(), None, &mut hits))
+            .unwrap();
+        let before = terminal.backend().buffer().clone();
+
+        for action in [
+            Action::InspectSelect(inspector.selected),
+            Action::InspectSelect(1),
+            Action::InspectRefresh,
+        ] {
+            let position = (0..40)
+                .flat_map(|y| (0..112).map(move |x| (x, y)))
+                .find(|&(x, y)| hits.at(x, y) == Some(action))
+                .unwrap();
+            hits.clear();
+            terminal
+                .draw(|frame| render(&inspector, frame, frame.area(), Some(position), &mut hits))
+                .unwrap();
+            let after = terminal.backend().buffer();
+            assert_eq!(before[position].symbol(), after[position].symbol());
+            assert_ne!(
+                before[position].style(),
+                after[position].style(),
+                "{action:?}"
+            );
+            assert_eq!(hits.at(position.0, position.1), Some(action));
         }
     }
 
@@ -639,7 +739,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(112, 40)).unwrap();
         let mut hits = HitMap::default();
         terminal
-            .draw(|frame| render(&inspector, frame, frame.area(), &mut hits))
+            .draw(|frame| render(&inspector, frame, frame.area(), None, &mut hits))
             .unwrap();
         let text: String = terminal
             .backend()
@@ -654,7 +754,7 @@ mod tests {
         assert!(text.contains("sign 0  exponent"));
         inspector.scroll_detail(i16::MAX);
         terminal
-            .draw(|frame| render(&inspector, frame, frame.area(), &mut hits))
+            .draw(|frame| render(&inspector, frame, frame.area(), None, &mut hits))
             .unwrap();
         let text: String = terminal
             .backend()

@@ -24,12 +24,28 @@ impl HitMap {
     }
 
     pub fn at(&self, x: u16, y: u16) -> Option<Action> {
+        self.target_at(x, y).map(|(_, action)| action)
+    }
+
+    pub(crate) fn target_at(&self, x: u16, y: u16) -> Option<(Rect, Action)> {
         let pos = Position::new(x, y);
         self.regions
             .iter()
             .rev()
             .find(|(rect, _)| rect.contains(pos))
-            .map(|(_, action)| *action)
+            .copied()
+    }
+
+    /// Locate the visible control for an action, including keyboard activation.
+    pub(crate) fn area_for(&self, action: Action) -> Option<Rect> {
+        self.regions
+            .iter()
+            .rev()
+            .find_map(|&(rect, candidate)| (candidate == action).then_some(rect))
+    }
+
+    pub(crate) fn targets(&self) -> impl Iterator<Item = (Rect, Action)> + '_ {
+        self.regions.iter().rev().copied()
     }
 }
 

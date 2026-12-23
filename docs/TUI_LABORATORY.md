@@ -8,7 +8,7 @@ synthetic quantities, and the interface identifies their evidence separately.
 ## Launch and controls
 
 ```sh
-cargo run --locked -p light_tui --bin light -- --session --fps 60 --snapshot-hz 20 --theme dark-lab
+cargo run --locked -p light_tui --bin light -- --session --fps 60 --snapshot-hz 20
 ```
 
 `--fps` accepts 1–240 (default 30). `--snapshot-hz` accepts 1–120 (default 20).
@@ -17,22 +17,27 @@ These are independent of the simulation's configured steps per second.
 | Control | Behavior |
 | --- | --- |
 | `1`–`7`, Tab / Shift+Tab | Overview, Simulation, Particles, Benchmarks, Processes, Logs, Telemetry |
-| `t` / `T` | Next / previous palette, also available by clicking the theme badge |
+| `p`, theme badge | Switch between Paper and Dark |
+| `t` / `T` | Next / previous palette |
 | Space, `n`, `.`, `>` | Start/pause, create, step once, step 100 |
 | `?`, Esc, `q` / Ctrl+C | Help, close overlay, quit |
 | Arrows, PgUp/PgDn, Home/End | Contextual selection or scrolling |
 | Mouse wheel, scrollbar click / drag | Scroll the active list or telemetry view |
 | Particles: `/`, Enter, `a`, `z` | Edit query, refresh, auto refresh, heatmap zoom |
 | Benchmarks: Enter, `x` | Run / cancel the selected workload |
+| Data: `d`, then `a` / `v` / `s` / `f` | Open Details and switch between Timing, Delivery, Source, and Fields |
 | Logs: `f`, `v`, `c` | Follow, minimum level, clear |
 
-The six palettes are `dark-lab`, `spectrum`, `blue`, `amber`, `sage`, and
-`graphite`. The two dark palettes use different semantic colors; the four light
-palettes use a single hue with differences in tone and weight. Status words
-remain visible, including in the monochromatic palettes. Palette changes also
-select the theme heatmap: a sequential Viridis scale in dark mode and a
-single-hue scale in light mode. `c` on Particles explicitly selects another map.
+The default is `paper`, with a nearly white canvas and charcoal text. Its
+primary counterpart `dark-lab` uses a neutral near-black canvas. Both share
+the same status roles and a tonal heatmap scale. `c` on Particles selects an
+explicit scientific color map that persists when switching the primary pair.
+The other presets are `spectrum`, `blue`, `amber`, `sage`, and `graphite`.
 Theme selection is kept for the process; use `--theme` for the next launch.
+
+Data Details uses the local receipt clock for Timing and shows the producer
+capture time in Source. Source and Fields share a payload picker. Fields
+shows the payload default and the producer's explicit field-level evidence.
 
 The full laboratory layout works best at 120×36 or larger. At 80×24, navigation
 uses compact labels, Simulation gives numeric readouts priority, and Particles
@@ -54,6 +59,11 @@ most one query is in flight. Queries invalidated by edits, a resize, or session
 replacement are discarded. The last completed frame stays visible while a
 replacement is being computed. The query control says **Auto**, which means
 automatic acquisition and does not imply that the values are live measurements.
+Automatic particle acquisition targets 120 queries per second while the
+Particles tab is visible, independently of terminal rendering and simulation
+snapshot delivery. The heatmap and particle table share each query result.
+Actual receipt rate may be lower when queries take longer or the backend cannot
+sustain that throughput.
 
 Stepped snapshots use a latest-value slot with a delivery interval. Intermediate
 snapshots coalesce; command completions, session changes, and connection failures
@@ -91,6 +101,13 @@ are distinct. UTC producer capture time is informational and is not used to
 infer network latency. P95 uses the nearest rank of a bounded recent window.
 Rates decay to zero after three seconds without samples; paused state remains
 explicit. These diagnostics are observations, not hard real-time guarantees.
+
+The instrument strip distinguishes an active feed from an intentionally held
+one, a late feed, or a fault. The benchmark gauge moves with the provider's
+sample count. In Particles, use `z` or the **heatmap** control to open the
+plot in a compact view, and use `c` to change the color scale. A brief mark in
+the plot margin follows a received particle frame. To keep status marks
+static, launch with `LIGHT_REDUCED_MOTION=1`.
 
 ## Evidence contract
 
@@ -155,12 +172,12 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo build --workspace --release --locked
 cargo test --workspace --locked
-cargo test --locked -p light_tui --bin light visual_review::export_laboratory_review -- --ignored --exact --nocapture
+cargo test --locked -p light_tui --lib visual_review::export_laboratory_review -- --ignored --exact --nocapture
 ```
 
 The explicit visual-review test runs the real simulation worker with mock data,
 draws into Ratatui's `TestBackend`, and writes `target/tui-review/index.html`,
-SVG/text buffers for all six themes and seven tabs, compact layouts, help,
+SVG/text buffers for all seven themes and seven tabs, compact layouts, help,
 scrolled evidence, and `cadence.txt`. The cadence probe reports achieved rates,
 coalescing, drops, and offscreen render cost for that run. It is not a native
 terminal screenshot or a terminal throughput benchmark.

@@ -1,0 +1,28 @@
+[package]
+name = "light_zenoh"
+description = "Native Zenoh peers for the Light client contracts"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[features]
+transport = ["dep:bincode", "dep:light_contracts", "dep:light_runtime", "dep:serde", "dep:zenoh"]
+host = ["transport", "dep:light_bench", "dep:light_mock", "dep:tokio"]
+tls = ["transport", "dep:serde_json", "zenoh/transport_tls"]
+shm = ["transport", "zenoh/shared-memory", "zenoh/unstable"]
+
+[dependencies]
+bincode = { version = "=2.0.1", features = ["serde"], optional = true }
+light_bench = { workspace = true, optional = true }
+light_contracts = { workspace = true, features = ["wire"], optional = true }
+light_mock = { workspace = true, optional = true }
+light_runtime = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time"], optional = true }
+zenoh = { version = "=1.10.2", default-features = false, features = ["transport_tcp"], optional = true }
+
+[[bin]]
+name = "light-zenoh-host"
+path = "src/main.rs"
+required-features = ["host"]

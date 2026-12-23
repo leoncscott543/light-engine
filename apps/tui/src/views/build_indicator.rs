@@ -1,58 +1,36 @@
-//! Compact build badge; its highlight travels clockwise around a rectangle.
+//! Compact badge for the launcher build monitor. Simulation activity and
+//! feed health have dedicated indicators.
 
 use std::time::Duration;
 
-use light_tui::build_status::BuildState;
+use crate::build_status::BuildState;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::theme;
+use super::activity::{Pulse, pulse};
+use crate::avatars;
 
-const RECTANGLE: [&str; 8] = ["▛", "▀", "▜", "▐", "▟", "▄", "▙", "▌"];
-
-fn color(state: BuildState) -> Color {
-    // Light themes otherwise use a monochrome status palette. Keep compiler
-    // outcomes unambiguous while retaining sufficient background contrast.
-    if theme::current().is_light() {
-        return match state {
-            BuildState::Pending | BuildState::Compiling => Color::Rgb(0x91, 0x60, 0x00),
-            BuildState::Success => Color::Rgb(0x27, 0x70, 0x42),
-            BuildState::Failed | BuildState::Unavailable => Color::Rgb(0xAC, 0x2C, 0x3B),
-            BuildState::Standalone => theme::palette().text_dim,
-        };
-    }
+fn symbol(state: BuildState, elapsed: Duration, reduced: bool) -> &'static str {
     match state {
-        BuildState::Pending | BuildState::Compiling => theme::palette().warn,
-        BuildState::Success => theme::palette().ok,
-        BuildState::Failed | BuildState::Unavailable => theme::palette().err,
-        BuildState::Standalone => theme::palette().text_dim,
+        BuildState::Pending => pulse(Pulse::Queued, elapsed, reduced),
+        BuildState::Compiling => pulse(Pulse::Compile, elapsed, reduced),
+        BuildState::Success => "✓",
+        BuildState::Failed | BuildState::Unavailable => "×",
+        BuildState::Standalone => "□",
     }
 }
 
-fn symbol(state: BuildState, elapsed: Duration) -> &'static str {
-    if state.animated() {
-        RECTANGLE[((elapsed.as_millis() / 100) % RECTANGLE.len() as u128) as usize]
-    } else {
-        match state {
-            BuildState::Success => "✓",
-            BuildState::Failed | BuildState::Unavailable => "×",
-            _ => "□",
-        }
-    }
-}
-
+/// ASCII label plus one mark and three spaces. The phase cannot move the
+/// neighboring tab targets because all build marks are one cell wide.
 pub fn width(state: BuildState) -> u16 {
     state.label().len() as u16 + 4
 }
 
-pub fn render(state: BuildState, elapsed: Duration, frame: &mut Frame, area: Rect) {
-    let style = Style::new()
-        .fg(color(state))
-        .bg(theme::palette().raised)
-        .add_modifier(Modifier::BOLD);
+pub fn render(state: BuildState, elapsed: Duration, reduced: bool, frame: &mut Frame, area: Rect) {
+    let mark = avatars::build(state);
+    let label_style = avatars::wordmark();
     let label = if area.width >= width(state) {
         state.label()
     } else {
@@ -60,9 +38,9 @@ pub fn render(state: BuildState, elapsed: Duration, frame: &mut Frame, area: Rec
     };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(format!(" {} ", symbol(state, elapsed)), style),
-            Span::styled(label, style),
-            Span::styled(" ", style),
+            Span::styled(format!(" {} ", symbol(state, elapsed, reduced)), mark),
+            Span::styled(label, label_style),
+            Span::styled(" ", label_style),
         ])),
         area,
     );
@@ -73,33 +51,32 @@ mod tests {
     use super::*;
     use crate::app::testing::mock_app;
     use crate::hit::HitMap;
+    use crate::theme;
     use ratatui::{Terminal, backend::TestBackend};
 
+    fn color(state: BuildState) -> ratatui::style::Color {
+        avatars::build(state).fg.expect("build badge ink")
+    }
+
     #[test]
-    fn rectangle_makes_a_clockwise_lap_independent_of_fps() {
-        for (index, expected) in RECTANGLE.iter().enumerate() {
-            assert_eq!(
-                symbol(
-                    BuildState::Compiling,
-                    Duration::from_millis(index as u64 * 100)
-                ),
-                *expected
-            );
-        }
-        assert_eq!(
-            symbol(BuildState::Pending, Duration::from_millis(800)),
-            RECTANGLE[0]
+    fn active_build_states_have_distinct_timed_marks() {
+        let origin = Duration::ZERO;
+        let later = Duration::from_millis(200);
+        assert_ne!(
+            symbol(BuildState::Pending, origin, false),
+            symbol(BuildState::Compiling, origin, false)
         );
+        for state in [BuildState::Pending, BuildState::Compiling] {
+            assert_ne!(symbol(state, origin, false), symbol(state, later, false));
+            assert_eq!(symbol(state, origin, true), symbol(state, later, true));
+        }
         for state in [
             BuildState::Success,
             BuildState::Failed,
             BuildState::Standalone,
             BuildState::Unavailable,
         ] {
-            assert_eq!(
-                symbol(state, Duration::ZERO),
-                symbol(state, Duration::from_secs(1))
-            );
+            assert_eq!(symbol(state, origin, false), symbol(state, later, false));
         }
     }
 
@@ -141,7 +118,11 @@ mod tests {
                 let buffer = terminal.backend().buffer();
                 let text: String = (0..width).map(|x| buffer[(x, 0)].symbol()).collect();
                 assert!(text.ends_with("build failed "), "{text}");
-                assert_eq!(buffer[(width - 2, 0)].fg, color(BuildState::Failed));
+                assert_eq!(
+                    buffer[(width - badge_width + 1, 0)].fg,
+                    color(BuildState::Failed)
+                );
+                assert_eq!(buffer[(width - 2, 0)].fg, theme::palette().text);
             }
         }
     }

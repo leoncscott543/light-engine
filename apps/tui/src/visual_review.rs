@@ -176,7 +176,7 @@ fn export_laboratory_review() {
             write!(index,"<h2>{name}</h2><a href=\"{name}.txt\">Text buffer</a><img src=\"{name}.svg\" alt=\"{name}\">").unwrap();
         }
     }
-    app.theme = Theme::DarkLab;
+    app.theme = Theme::Paper;
     for (width, height) in [(80, 24), (100, 30), (40, 12)] {
         for tab in Tab::ALL {
             app.tab = tab;

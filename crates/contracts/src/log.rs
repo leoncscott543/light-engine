@@ -1,6 +1,7 @@
 use std::fmt;
 use std::time::Duration;
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LogLevel {
     Trace,
@@ -32,6 +33,7 @@ impl fmt::Display for LogLevel {
     }
 }
 
+#[cfg_attr(feature = "wire", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogEntry {
     pub provenance: crate::Provenance,

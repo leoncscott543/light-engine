@@ -1,0 +1,17 @@
+{
+    "name": "light-editor-preview",
+    "displayName": "Light Title Preview",
+    "description": "Preview unsaved changes to Light's launcher title in a running development session.",
+    "version": "0.1.0",
+    "publisher": "light-engine-local",
+    "engines": { "vscode": "^1.80.0" },
+    "categories": ["Other"],
+    "extensionKind": ["workspace"],
+    "activationEvents": ["workspaceContains:apps/tui/presentation/title.txt"],
+    "capabilities": {
+        "untrustedWorkspaces": { "supported": false },
+        "virtualWorkspaces": false
+    },
+    "main": "./extension.js",
+    "files": ["extension.js"]
+}
