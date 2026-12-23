@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'">
+  <title>Light Engine</title>
+  <link rel="stylesheet" href="xterm.css">
+  <link rel="stylesheet" href="terminal.css">
+  <script src="webview-compat.js" defer></script>
+  <script src="xterm.js" defer></script>
+  <script src="addon-fit.js" defer></script>
+  <script src="terminal.js" defer></script>
+</head>
+<body>
+  <main id="terminal" aria-label="Light Engine terminal"></main>
+  <nav aria-label="Terminal controls">
+    <button data-key="1" type="button">Overview</button>
+    <button data-key="4" type="button">Benchmarks</button>
+    <button data-key="left" type="button" aria-label="Left arrow">←</button>
+    <button data-key="right" type="button" aria-label="Right arrow">→</button>
+    <button data-key="up" type="button" aria-label="Up arrow">↑</button>
+    <button data-key="down" type="button" aria-label="Down arrow">↓</button>
+    <button data-key="enter" type="button">Enter</button>
+    <button data-key="space" type="button">Space</button>
+    <button data-key="tab" type="button">Tab</button>
+    <button id="keyboard" type="button">Keyboard</button>
+    <button data-key="q" type="button">Quit</button>
+  </nav>
+  <button id="restart" type="button" hidden>Restart Light</button>
+  <p id="failure" role="status" hidden></p>
+</body>
+</html>

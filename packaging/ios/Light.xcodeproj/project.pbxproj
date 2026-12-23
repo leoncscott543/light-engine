@@ -1,0 +1,91 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		100000000000000000000001 = {isa = PBXBuildFile; fileRef = 100000000000000000000011; };
+		100000000000000000000002 = {isa = PBXBuildFile; fileRef = 100000000000000000000012; };
+
+		100000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightApp.swift; sourceTree = "<group>"; };
+		100000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalGridView.swift; sourceTree = "<group>"; };
+		100000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Light-Bridging-Header.h"; sourceTree = "<group>"; };
+		100000000000000000000014 = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-rust.sh"; sourceTree = "<group>"; };
+		100000000000000000000015 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Light.app; sourceTree = BUILT_PRODUCTS_DIR; };
+
+		100000000000000000000021 = {
+			isa = PBXGroup;
+			children = (100000000000000000000022, 100000000000000000000014, 100000000000000000000016, 100000000000000000000023);
+			sourceTree = "<group>";
+		};
+		100000000000000000000022 = {
+			isa = PBXGroup;
+			children = (100000000000000000000011, 100000000000000000000012, 100000000000000000000013);
+			path = Light;
+			sourceTree = "<group>";
+		};
+		100000000000000000000023 = {
+			isa = PBXGroup;
+			children = (100000000000000000000015);
+			name = Products;
+			sourceTree = "<group>";
+		};
+
+		100000000000000000000031 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			name = "Build Light Rust library";
+			inputPaths = ("$(SRCROOT)/build-rust.sh");
+			outputPaths = ("$(DERIVED_FILE_DIR)/light-ios/liblight_ios.a");
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "exec /bin/bash \"$SRCROOT/build-rust.sh\"\n";
+		};
+		100000000000000000000032 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (100000000000000000000001, 100000000000000000000002);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		100000000000000000000033 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		100000000000000000000034 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+
+		100000000000000000000040 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 100000000000000000000051;
+			buildPhases = (100000000000000000000031, 100000000000000000000032, 100000000000000000000033, 100000000000000000000034);
+			buildRules = ();
+			dependencies = ();
+			name = Light;
+			productName = Light;
+			productReference = 100000000000000000000015;
+			productType = "com.apple.product-type.application";
+		};
+
+		100000000000000000000050 = {
+			isa = PBXProject;
+			attributes = { LastSwiftUpdateCheck = 1600; LastUpgradeCheck = 1600; };
+			buildConfigurationList = 100000000000000000000052;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, Base);
+			mainGroup = 100000000000000000000021;
+			productRefGroup = 100000000000000000000023;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (100000000000000000000040);
+		};
+		100000000000000000000051 = {isa = XCConfigurationList; buildConfigurations = (100000000000000000000061, 100000000000000000000062); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		100000000000000000000052 = {isa = XCConfigurationList; buildConfigurations = (100000000000000000000063, 100000000000000000000064); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+
+		100000000000000000000061 = {isa = XCBuildConfiguration; baseConfigurationReference = 100000000000000000000016; buildSettings = {ONLY_ACTIVE_ARCH = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
+		100000000000000000000062 = {isa = XCBuildConfiguration; baseConfigurationReference = 100000000000000000000016; buildSettings = {SWIFT_OPTIMIZATION_LEVEL = "-O"; }; name = Release; };
+		100000000000000000000063 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; }; name = Debug; };
+		100000000000000000000064 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; }; name = Release; };
+		100000000000000000000016 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Light.xcconfig; sourceTree = SOURCE_ROOT; };
+	};
+	rootObject = 100000000000000000000050;
+}

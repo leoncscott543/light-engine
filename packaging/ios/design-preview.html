@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Light iOS design preview</title>
+  <style>
+    :root { color-scheme: dark; background: #080b0f; font-family: system-ui, sans-serif; }
+    body { margin: 0; height: 100dvh; display: flex; flex-direction: column; color: #eef3ff; }
+    main { flex: 1; overflow: auto; }
+    canvas { display: block; cursor: pointer; }
+    nav { display: flex; gap: 6px; padding: 6px 8px max(8px, env(safe-area-inset-bottom)); }
+    nav[data-screen="launch"] button:not(.primary) { flex: 0 0 56px; }
+    @media (max-width: 599px) {
+      nav[data-screen="lab"] { display: grid; grid-template-columns: 1fr 1fr; }
+    }
+    button { flex: 1; min-height: 44px; border: 0; border-radius: 10px; padding: 4px;
+      font: 600 13px system-ui, sans-serif; color: #b7d6ff; background: #182334; }
+    button:focus-visible { outline: 2px solid #b7d6ff; outline-offset: -3px; }
+    button.primary { color: #080b0f; background: #b7d6ff; }
+    p { margin: 24px; }
+  </style>
+</head>
+<body>
+  <main aria-label="Light terminal"><canvas></canvas><p hidden></p></main>
+  <nav aria-label="Touch controls"></nav>
+  <script>
+    const viewport = document.querySelector("main");
+    const canvas = document.querySelector("canvas");
+    const context = canvas.getContext("2d");
+    const toolbar = document.querySelector("nav");
+    const error = document.querySelector("p");
+    const family = "ui-monospace, Menlo, Consolas, monospace";
+    const defaultBackground = "#080b0f";
+    let layout;
+    let screen;
+
+    function measure() {
+      for (let points = 13; points >= 8; points -= 0.5) {
+        context.font = points + "px " + family;
+        const width = context.measureText("M").width;
+        const height = Math.ceil(points * 1.2);
+        if (width * 72 <= viewport.clientWidth && height * 22 <= viewport.clientHeight || points === 8) {
+          return {
+            width, height, points,
+            columns: Math.max(72, Math.min(160, Math.floor(viewport.clientWidth / width))),
+            rows: Math.max(22, Math.min(80, Math.floor(viewport.clientHeight / height)))
+          };
+        }
+      }
+    }
+
+    function button(label, keys, primary = false) {
+      const control = document.createElement("button");
+      control.textContent = label;
+      control.classList.toggle("primary", primary);
+      control.onclick = async () => {
+        for (const key of keys) await input({key});
+      };
+      return control;
+    }
+
+    function configure(screen) {
+      if (screen === 0) {
+        toolbar.dataset.screen = "launch";
+        toolbar.replaceChildren(button("←", ["Left"]), button("Enter lab", ["Enter"], true), button("→", ["Right"]));
+      } else if (screen === 1) {
+        toolbar.dataset.screen = "lab";
+        toolbar.replaceChildren(button("Overview", ["1"]), button("Step", ["."]),
+          button("Benchmarks", ["4"]), button("Run benchmark", ["4", "r"]));
+      } else {
+        toolbar.replaceChildren();
+      }
+    }
+
+    async function input(event) {
+      const response = await fetch("/input", {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(event)
+      });
+      if (!response.ok) throw Error("Could not send input to Light");
+    }
+
+    canvas.addEventListener("click", event => {
+      if (!layout) return;
+      const rect = canvas.getBoundingClientRect();
+      input({
+        column: Math.floor((event.clientX - rect.left) / layout.width),
+        row: Math.floor((event.clientY - rect.top) / layout.height)
+      }).catch(showError);
+    });
+
+    function draw(frame, grid) {
+      const scale = devicePixelRatio;
+      const width = grid.width * frame.columns;
+      const height = grid.height * frame.rows;
+      const pixelsWide = Math.ceil(width * scale);
+      const pixelsHigh = Math.ceil(height * scale);
+      if (canvas.width !== pixelsWide || canvas.height !== pixelsHigh) {
+        canvas.width = pixelsWide;
+        canvas.height = pixelsHigh;
+        canvas.style.width = width + "px";
+        canvas.style.height = height + "px";
+      }
+      context.setTransform(scale, 0, 0, scale, 0, 0);
+      context.fillStyle = defaultBackground;
+      context.fillRect(0, 0, width, height);
+      for (const cell of frame.cells) {
+        context.fillStyle = cell.reverse ? cell.fg || "white" : cell.bg || defaultBackground;
+        context.fillRect(cell.x * grid.width, cell.y * grid.height, grid.width, grid.height);
+      }
+      context.textBaseline = "top";
+      for (const cell of frame.cells) {
+        if (!cell.text || cell.text === " ") continue;
+        context.fillStyle = cell.reverse ? cell.bg || defaultBackground : cell.fg || "white";
+        context.font = (cell.italic ? "italic " : "") + (cell.bold ? "bold " : "") + grid.points + "px " + family;
+        context.globalAlpha = cell.dim ? 0.55 : 1;
+        const x = cell.x * grid.width;
+        const y = cell.y * grid.height;
+        context.fillText(cell.text, x, y);
+        if (cell.underline) context.fillRect(x, y + grid.height - 1, grid.width, 1);
+      }
+      context.globalAlpha = 1;
+    }
+
+    function showError(reason) {
+      error.textContent = reason.message;
+      error.hidden = false;
+    }
+
+    async function refresh() {
+      try {
+        layout = measure();
+        const response = await fetch("/frame?columns=" + layout.columns + "&rows=" + layout.rows);
+        if (!response.ok) throw Error("Could not draw the Light lab");
+        const frame = await response.json();
+        if (screen !== frame.screen) {
+          screen = frame.screen;
+          configure(screen);
+        }
+        draw(frame, layout);
+        window.lightPreviewFrame = frame;
+        error.hidden = true;
+      } catch (reason) {
+        showError(reason);
+      }
+      setTimeout(refresh, 50);
+    }
+
+    configure(0);
+    refresh();
+  </script>
+</body>
+</html>

@@ -1,7 +1,17 @@
 
 # Light Engine
 
-An experimental Rust kernel for SIMD-oriented, structure-preserving particle simulation.
+Light Engine is a product for exploring physical simulation. The current
+checkout provides a terminal laboratory and an experimental Rust kernel
+scaffold for SIMD-oriented, structure-preserving particle simulation.
+
+The [API guide](docs/API_ARCHITECTURE.md) describes how the dashboard,
+runtime, and peer clients share simulation and benchmark state.
+
+See [platform compatibility](docs/PLATFORM_COMPATIBILITY.md) for native builds,
+container runs, mobile SDK lanes, and target-specific verification evidence.
+The [deployment test guide](docs/DEPLOYMENT_TEST.md) covers the browser preview,
+download packages, and first-run steps.
 
 ## Alpha Focus
 
@@ -12,8 +22,6 @@ The first phase is intentionally narrow:
 - Hamiltonian evolution on a defined symplectic state space
 - Energy, momentum, determinism, and numerical-stability validation
 - Headless and cross-platform development on Linux, macOS, and Windows
-
-Rendering, adaptive grades, ECS semantics, ML, and hosted execution are later roadmap work.
 
 ## Build
 
@@ -39,7 +47,24 @@ execution (`light_bench`), and the dashboard (`light_tui`). Simulation and
 benchmarking have independent client interfaces. Benchmarks run on a dedicated worker with cancellation and reported
 workload failures; the built-in kernel benchmark registry is still empty.
 
-## Run the Dashboard
+## Open Light
+
+Run the `light` binary in a terminal, or open the packaged console executable
+(`light.exe` on Windows). Select **Let there be light** to open the lab with a
+paused sample session. The launch visual responds to the arrow keys.
+
+```sh
+cargo run --locked -p light_tui --bin light
+```
+
+For a Linux container on your current architecture:
+
+```sh
+docker build -f Dockerfile.compat -t light-lab .
+docker run --rm -it light-lab
+```
+
+## Run the Dashboard Directly
 
 Run in an interactive terminal:
 
@@ -57,6 +82,8 @@ Use `--help` to inspect options without entering terminal mode.
 `--fps <1-240>` sets the UI target frame rate (default: 30), independently of
 the simulation's steps per second.
 `--snapshot-hz <1-120>` caps stepped-snapshot delivery (default: 20 Hz).
+Automatic heatmap and particle acquisition targets 120 queries per second while
+the Particles tab is visible; actual throughput depends on query completion.
 `--theme` accepts `dark-lab`, `spectrum`, `blue`, `amber`, `sage`, or `graphite`.
 
 - `1`-`7` or Tab: switch tabs; `t`/`T`: cycle palettes; `?`: help; `q` or Ctrl+C: quit.
@@ -81,25 +108,70 @@ in [Value bits and register evidence](docs/REGISTER_EVIDENCE.md).
 
 ## Development
 
+### Linux workspace and Windows hardware runs
+
+Keep the checkout in a normal WSL distribution's Linux filesystem. To open
+it in VS Code, use **Dev Containers: Reopen in Container** or run
+`devcontainer open <WSL checkout path>` from Windows. The container uses the
+same mounted checkout for edits, the TUI, and tests. It forwards port 8080
+for local browser development.
+
+On Windows, use `ci/run-windows-native.ps1` from PowerShell for local hardware
+work. It builds the current checkout with the native MSVC Rust toolchain,
+including uncommitted edits, and opens the native TUI. Add `-Smoke` for a
+headless mock benchmark. It uses a temporary Windows source snapshot and a
+separate Cargo cache, so the WSL checkout stays the source of truth.
+
+For Linux CUDA development, use the Windows NVIDIA driver exposed in WSL
+and pass `--gpus all` to Docker when the container needs it. Use the native
+Windows path for Windows graphics, peripheral APIs, and hardware reference
+measurements. The bundled mock benchmark currently exercises CPU workloads.
+
 ### Live dashboard development
 
-Start the watcher in an interactive terminal:
+Start the development peer and the dashboard in an interactive terminal.
 
 ```sh
-cargo run --locked -p light_tui --bin light-dev -- --session --fps 60
+cargo run --locked -p light_tui --no-default-features --features peer --bin light-dev -- --session --fps 60
 ```
 
-Or run **Tasks: Run Task > SimTUI: live development** in VS Code. Keep that
-terminal visible while editing; saving Rust files automatically refreshes the
-dashboard. Dashboard arguments, such as `--seed 0x1234 --benches builtin`, are
-forwarded unchanged.
+In VS Code, **Light: live development** is the default build task. Open
+**Light: studio** in a second terminal to see edited paths, build times,
+diagnostics, and the last built and active generations. Press **A** in the
+studio to pause or resume automatic updates and **B** to build manually.
+Both controls also respond to clicks.
+
+**Ctrl+N** opens another view of the same backend in the current terminal.
+The header **+** does the same thing. **Ctrl+]** or a click on the view count
+switches views, and **Ctrl+W** closes the active view. To open a
+separate terminal, run `light --connect <address>` with a peer-enabled binary.
+The studio shows the address. For a backend that stays up independently of
+the dev supervisor, run the [Zenoh host](crates/zenoh-adapter/README.md)
+separately and pass `--connect <address>` to `light-dev`. The
+[MCP adapter](crates/mcp-host/README.md) can attach to that same backend.
+
+For a native client connecting across hosts, build with `peer-tls` and
+pass `--connect-tls light-peer.json`. Use the server name on its certificate.
+The credential paths may be relative to the profile file.
+
+```json
+{"endpoint":"light.example:7447","ca":"light-ca.pem","cert":"client.pem","key":"client-key.pem"}
+```
+
+Edit `apps/tui/presentation/title.txt` to update the running header without
+compiling. The optional [VS Code editor bridge](infra/editor-preview/README.md)
+streams valid unsaved title text into the same preview. Saving the title
+works from any editor. Presentation updates retain the current process,
+active view, and backend. Pausing automatic updates holds the current
+title until you resume or run a manual build.
 
 The launcher polls file contents every 100 ms and debounces saves for 300 ms.
 It watches Rust sources and Cargo manifests/lockfiles under `apps`, `crates`,
 and `src`, plus the root manifests, Rust toolchain files, and `.cargo` build
 configuration and the root build script. New, deleted, and renamed files are detected. Build output,
 Git metadata, local environment files, and editor temporary files are ignored.
-No extra watcher tool or package installation is needed.
+With a peer connected, kernel, mock-provider, and benchmark-provider edits
+are listed in Studio without scheduling a TUI rebuild.
 
 On a change, Cargo compiles a replacement **while the current dashboard keeps
 running**. A failed build, missing compiler, or missing build artifact leaves
@@ -122,10 +194,14 @@ require updating the lockfile separately. Compilation artifacts live in
 `target/simtui-dev/build`. The launcher copies successful executables to
 per-session live paths, so Cargo never overwrites a running executable on Windows.
 
-This is **rebuild/restart**, not Rust code replacement inside a running process.
-It does not depend on a mock backend. TUI selection/history and any backend state owned by the TUI process
-reset on restart; `--session` creates a fresh idle mock session each time.
-Quitting the dashboard also stops the watcher. If the very first build fails,
+Compiled Rust edits use **staged process replacement**. The retiring UI
+checkpoints each view's tab, theme, query and draft, selected benchmark, and
+telemetry scroll. Its replacement restores those fields and attaches to the
+same peer. The host owns the simulation and benchmark data, so UI replacement
+preserves that state. A separately started host can restart independently;
+each attached UI can report loss of the connection and resynchronize once
+the peer is reachable. The supervisor's bundled peer uses the mock provider.
+Quitting the last view stops the watcher and its bundled peer. If the very first build fails,
 there is no dashboard yet; the launcher reports the log path and waits for edits
 (Ctrl+C stops it). Restart the launcher after editing its own source.
 

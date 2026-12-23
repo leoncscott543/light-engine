@@ -5,16 +5,27 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   build-test:
-    runs-on: ${{ matrix.os }}
+    name: Native / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
+          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
+          - {runner: windows-2022, target: x86_64-pc-windows-msvc}
+          - {runner: windows-2022, target: i686-pc-windows-msvc}
+          - {runner: windows-11-arm, target: aarch64-pc-windows-msvc}
+          - {runner: macos-15-intel, target: x86_64-apple-darwin}
+          - {runner: macos-15, target: aarch64-apple-darwin}
     steps:
       - uses: actions/checkout@v4
 
@@ -22,15 +33,318 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: ${{ matrix.target }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --target ${{ matrix.target }} -- -D warnings
 
       - name: Build
-        run: cargo build --workspace --release --locked --verbose
+        run: cargo build --workspace --release --locked --target ${{ matrix.target }}
 
       - name: Test
-        run: cargo test --workspace --locked --verbose
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
+
+      - name: Execute engine CLI and benchmark dashboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          suffix=
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          target='${{ matrix.target }}'
+          arch="${target%%-*}"
+          bits=64
+          if [[ "$arch" == i686 ]]; then arch=x86; bits=32; fi
+          os=$(printf '%s' "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
+          bin="target/$target/release"
+          printf 'q\n' | "$bin/light_engine$suffix"
+          "$bin/light$suffix" --smoke-bench | tee smoke.txt
+          grep -F "light bench smoke: $os $arch $bits-bit" smoke.txt
+
+      - name: Package verified desktop build
+        run: python ci/package-desktop.py --target ${{ matrix.target }} --bin-dir target/${{ matrix.target }}/release --output-dir target/release-preview
+
+      - name: Store desktop package
+        uses: actions/upload-artifact@v4
+        with:
+          name: light-desktop-${{ matrix.target }}
+          path: target/release-preview/light-*
+          if-no-files-found: error
+
+      - name: Exercise browser host and mock lab
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: python3 ci/web-smoke.py target/${{ matrix.target }}/release/light-web
+
+      - name: Store verified browser host
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        uses: actions/upload-artifact@v4
+        with:
+          name: light-browser-host-linux-amd64
+          path: target/${{ matrix.target }}/release/light-web
+          if-no-files-found: error
+
+  linux-containers:
+    name: OCI / ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: linux/amd64, runner: ubuntu-24.04, arch: x86_64, bits: 64}
+          - {platform: linux/arm64, runner: ubuntu-24.04-arm, arch: aarch64, bits: 64}
+          - {platform: linux/386, runner: ubuntu-24.04, arch: x86, bits: 32}
+          - {platform: linux/arm/v7, runner: ubuntu-24.04, arch: arm, bits: 32, emulator: arm}
+          - {platform: linux/riscv64, runner: ubuntu-24.04, arch: riscv64, bits: 64, emulator: riscv64}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        if: matrix.emulator != ''
+        with:
+          platforms: ${{ matrix.emulator }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Build Linux image
+        run: docker buildx build --load --platform "${{ matrix.platform }}" -f Dockerfile.compat -t light-ci .
+      - name: Execute target image
+        run: |
+          set -euo pipefail
+          docker image inspect --format '{{.Os}}/{{.Architecture}}' light-ci
+          docker run --rm --platform "${{ matrix.platform }}" --entrypoint /usr/local/bin/light_engine light-ci </dev/null
+          docker run --rm --platform "${{ matrix.platform }}" light-ci --smoke-bench |
+            tee smoke.txt
+          grep -F 'light bench smoke: linux ${{ matrix.arch }} ${{ matrix.bits }}-bit' smoke.txt
+      - name: Enter through the launch screen and run a benchmark
+        run: python3 ci/terminal-smoke.py --launch docker run --rm -it --platform "${{ matrix.platform }}" light-ci
+
+      - name: Package the verified image and terminal launcher
+        run: |
+          set -euo pipefail
+          case '${{ matrix.platform }}' in
+            linux/amd64) target=x86_64-unknown-linux-gnu ;;
+            linux/arm64) target=aarch64-unknown-linux-gnu ;;
+            linux/386) target=i686-unknown-linux-gnu ;;
+            linux/arm/v7) target=armv7-unknown-linux-gnueabihf ;;
+            linux/riscv64) target=riscv64gc-unknown-linux-gnu ;;
+          esac
+          mkdir -p target/release-preview target/oci-bin
+          image="localhost/light-release-preview:$target"
+          docker tag light-ci "$image"
+          docker save "$image" | gzip > "target/release-preview/light-oci-$target.tar.gz"
+          (cd target/release-preview && sha256sum "light-oci-$target.tar.gz" > "light-oci-$target.tar.gz.sha256")
+          container=$(docker create --platform '${{ matrix.platform }}' "$image")
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker cp "$container:/usr/local/bin/light" target/oci-bin/light
+          python3 ci/package-desktop.py --target "$target" --bin-dir target/oci-bin --output-dir target/release-preview
+
+      - name: Store OCI and Linux terminal packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: light-linux-${{ matrix.arch }}
+          path: target/release-preview/light-*
+          if-no-files-found: error
+          compression-level: 0
+
+  windows-container:
+    name: OCI / Windows Server Core x64 and x86 processes
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+      - name: Build and package both Windows executables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $context = Join-Path $env:RUNNER_TEMP light-windows
+          foreach ($item in @(@{arch='x64';target='x86_64-pc-windows-msvc'}, @{arch='x86';target='i686-pc-windows-msvc'})) {
+            cargo build --workspace --release --locked --target $item.target
+            $destination = New-Item -ItemType Directory -Path (Join-Path $context $item.arch) -Force
+            Copy-Item "target/$($item.target)/release/light_engine.exe","target/$($item.target)/release/light.exe" -Destination $destination.FullName
+          }
+          Copy-Item Dockerfile.windows -Destination (Join-Path $context Dockerfile)
+          docker build -t light-windows-ci $context
+      - name: Execute both process architectures in Windows container
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($arch in 'x64','x86') {
+            'q' | docker run --rm -i --entrypoint "C:/light/$arch/light_engine.exe" light-windows-ci
+            $smoke = docker run --rm --entrypoint "C:/light/$arch/light.exe" light-windows-ci --smoke-bench
+            $smoke | Write-Output
+            $expected = if ($arch -eq 'x64') { 'windows x86_64 64-bit' } else { 'windows x86 32-bit' }
+            if (($smoke -join ' ') -notlike "*light bench smoke: $expected*") {
+              throw "Wrong executable architecture: expected $expected"
+            }
+          }
+
+  android:
+    name: Android NDK / ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: aarch64-linux-android, compiler: aarch64-linux-android}
+          - {target: x86_64-linux-android, compiler: x86_64-linux-android}
+          - {target: armv7-linux-androideabi, compiler: armv7a-linux-androideabi}
+          - {target: i686-linux-android, compiler: i686-linux-android}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Link against Android API 24
+        run: |
+          set -euo pipefail
+          target='${{ matrix.target }}'
+          ndk="${ANDROID_NDK_LATEST_HOME:?Runner must provide an Android NDK}"
+          linker="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/${{ matrix.compiler }}24-clang"
+          test -x "$linker"
+          linker_var=$(printf 'CARGO_TARGET_%s_LINKER' "$target" | tr '[:lower:]-' '[:upper:]_')
+          export "$linker_var=$linker"
+          cargo build --workspace --release --locked --target "$target"
+      - name: Enable KVM for the x86_64 Android emulator
+        if: matrix.target == 'x86_64-linux-android'
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+      - name: Execute Android CLI and dashboard benchmark
+        if: matrix.target == 'x86_64-linux-android'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: bash ci/android-smoke.sh
+
+      - name: Package Android terminal preview
+        run: python3 ci/package-android.py "${{ matrix.target }}" --package-only --output target/release-preview
+
+      - name: Store Android package
+        uses: actions/upload-artifact@v4
+        with:
+          name: light-android-${{ matrix.target }}
+          path: target/release-preview/light-android-*.zip
+          if-no-files-found: error
+
+  android-apk:
+    name: Android preview APK
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: light-android-*
+          path: target/android-packages
+          merge-multiple: true
+      - name: Restore the four verified launcher binaries
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import runpy
+          from zipfile import ZipFile
+
+          targets = runpy.run_path("ci/package-android.py")["TARGETS"]
+          for target, (abi, _, _, _) in targets.items():
+              name = f"light-android-{abi}"
+              output = Path("target", target, "release", "light")
+              output.parent.mkdir(parents=True, exist_ok=True)
+              with ZipFile(Path("target/android-packages", name + ".zip")) as package:
+                  output.write_bytes(package.read(f"{name}/light"))
+          PY
+      - name: Build and verify the signed preview APK
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          python3 ci/package-android-apk.py \
+            --ndk "$ANDROID_NDK_LATEST_HOME" \
+            --platform "$ANDROID_HOME/platforms/android-35" \
+            --build-tools "$ANDROID_HOME/build-tools/35.0.0" \
+            --jdk "$JAVA_HOME"
+      - name: Enable KVM for Android
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+      - name: Install and open the APK
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          script: python3 ci/android-apk-smoke.py target/light-release/light-android-preview.apk
+      - name: Store the Android preview APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: light-android-preview-apk
+          path: target/light-release/light-android-preview.apk
+          if-no-files-found: error
+
+  additional-targets:
+    name: Compile / ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, target: aarch64-apple-ios}
+          - {runner: ubuntu-24.04, target: wasm32-unknown-unknown}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build iOS workspace against SDK
+        if: matrix.target == 'aarch64-apple-ios'
+        run: cargo build --workspace --release --locked --target aarch64-apple-ios
+      - name: Compile engine library for WebAssembly
+        if: matrix.target == 'wasm32-unknown-unknown'
+        run: cargo build --locked -p light_engine --lib --target wasm32-unknown-unknown
+
+  riscv32-core:
+    name: Compile / riscv32gc engine library and contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install verified nightly and standard library sources
+        run: rustup toolchain install nightly-2026-11-12 --profile minimal --component rust-src
+      - name: Check portable library surface
+        run: cargo +nightly-2026-11-12 check --locked -Z build-std --target riscv32gc-unknown-linux-gnu -p light_engine --lib -p light_contracts
+
+  api-boundary:
+    name: Light API boundary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python3 ci/check-api-boundaries.py
+      - run: cargo check --locked -p light_tui --no-default-features --bins
+
+  compatibility:
+    name: Compatibility
+    if: always()
+    needs: [build-test, linux-containers, windows-container, android, android-apk, additional-targets, riscv32-core, api-boundary]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RESULTS: ${{ toJSON(needs) }}
+    steps:
+      - name: Require each configured verification group to pass
+        run: jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"

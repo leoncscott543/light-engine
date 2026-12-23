@@ -1,0 +1,63 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+  background: #080a0c;
+  color: #eef1f4;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+}
+
+#terminal {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+nav {
+  display: flex;
+  padding: 4px;
+  padding-bottom: 15px;
+  overflow-x: auto;
+}
+
+nav button + button {
+  margin-left: 5px;
+}
+
+button {
+  flex: 1 0 auto;
+  min-height: 38px;
+  padding: 0 8px;
+  border: 1px solid #353a3e;
+  border-radius: 5px;
+  background: #151a1e;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  touch-action: manipulation;
+}
+
+#restart, #failure {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+#restart {
+  top: 48%;
+  min-width: 120px;
+}
+
+#failure {
+  top: 56%;
+  max-width: 75%;
+  text-align: center;
+}

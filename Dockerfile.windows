@@ -1,0 +1,5 @@
+# Build context contains x64/ and x86/ release binaries built with static CRT.
+FROM mcr.microsoft.com/windows/servercore:ltsc2022
+COPY x64/ C:/light/x64/
+COPY x86/ C:/light/x86/
+ENTRYPOINT ["C:\\light\\x64\\light.exe"]

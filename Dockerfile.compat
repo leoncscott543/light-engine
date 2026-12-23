@@ -1,0 +1,36 @@
+# Build on the builder CPU, then package the target binaries in a Linux image.
+ARG RUNTIME_IMAGE=docker.io/library/debian:trixie-slim
+ARG TARGETPLATFORM
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1-trixie AS source
+WORKDIR /app
+COPY Cargo.toml Cargo.lock LICENSE.md ./
+COPY src ./src
+COPY apps ./apps
+COPY crates ./crates
+
+FROM source AS build
+ARG TARGETPLATFORM
+RUN set -eu; \
+    case "$TARGETPLATFORM" in \
+      linux/amd64) target=x86_64-unknown-linux-gnu; prefix=x86_64-linux-gnu; packages="gcc-x86-64-linux-gnu libc6-dev-amd64-cross" ;; \
+      linux/arm64) target=aarch64-unknown-linux-gnu; prefix=aarch64-linux-gnu; packages="gcc-aarch64-linux-gnu libc6-dev-arm64-cross" ;; \
+      linux/386) target=i686-unknown-linux-gnu; prefix=i686-linux-gnu; packages="gcc-i686-linux-gnu libc6-dev-i386-cross" ;; \
+      linux/arm/v7) target=armv7-unknown-linux-gnueabihf; prefix=arm-linux-gnueabihf; packages="gcc-arm-linux-gnueabihf libc6-dev-armhf-cross" ;; \
+      linux/riscv64) target=riscv64gc-unknown-linux-gnu; prefix=riscv64-linux-gnu; packages="gcc-riscv64-linux-gnu libc6-dev-riscv64-cross" ;; \
+      *) echo "Unsupported Linux image platform: $TARGETPLATFORM" >&2; exit 2 ;; \
+    esac; \
+    if [ "$(rustc -vV | sed -n 's/^host: //p')" != "$target" ]; then \
+      apt-get update; apt-get install -y --no-install-recommends $packages; \
+      rustup target add "$target"; \
+      linker_var=$(printf 'CARGO_TARGET_%s_LINKER' "$target" | tr '[:lower:]-' '[:upper:]_'); \
+      export "$linker_var=$prefix-gcc"; \
+    fi; \
+    cargo build --workspace --release --locked --target "$target"; \
+    install -D "target/$target/release/light_engine" /out/light_engine; \
+    install -D "target/$target/release/light" /out/light; \
+    readelf -h /out/light
+
+FROM --platform=$TARGETPLATFORM ${RUNTIME_IMAGE}
+COPY --from=build /out/ /usr/local/bin/
+ENV TERM=xterm-256color
+ENTRYPOINT ["/usr/local/bin/light"]
