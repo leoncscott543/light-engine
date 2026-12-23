@@ -1,4 +1,4 @@
-"""One read-only Codex worker, deterministic Git verification, local evidence."""
+"""Light role router: local operations, Claude engineering, Codex research."""
 from __future__ import annotations
 
 import argparse
@@ -39,11 +39,8 @@ def preflight(state):
     executable = shutil.which("codex")
     if not executable:
         raise RuntimeError("Official Codex CLI is missing")
-    env = os.environ.copy()
-    # Never silently select a paid API credential inherited from the shell.
-    for name in ("OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
-                 "OPENAI_ACCESS_TOKEN", "OPENAI_BASE_URL"):
-        env.pop(name, None)
+    from providers import subscription_env
+    env = subscription_env()
     login = command([executable, "login", "status"], env=env)
     if login.returncode or "using ChatGPT" not in login.stdout + login.stderr:
         raise RuntimeError("A saved ChatGPT Codex login is required")
@@ -94,7 +91,43 @@ def verify(state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("task")
+    parser.add_argument("--team", action="store_true", help="Three local system workers and engineering review")
+    parser.add_argument("--reviewer", choices=["claude", "codex"], default="claude")
+    parser.add_argument("--role", choices=["research", "engineer"], default="research")
+    parser.add_argument("--service-action", choices=["status", "start", "stop", "restart"])
+    parser.add_argument("--service", help="Exact Windows service name for an explicitly requested operation")
     args = parser.parse_args()
+    if args.service_action:
+        if not args.service or args.team:
+            parser.error("Service operations require --service and cannot run inside the team workflow")
+        from system_ops import service_action
+        result = service_action(args.service_action, args.service)
+        directory = ROOT / "infra/agents/.runs"
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / ("service-" + uuid.uuid4().hex + ".json")
+        destination.write_text(json.dumps({"task": args.task, **result}, indent=2), encoding="utf-8")
+        print(json.dumps({"report": str(destination), **result}))
+        return 0 if result["exit_code"] == 0 else 1
+    if args.team:
+        from team import run_team
+        return run_team(args.task, args.reviewer)
+    if args.role == "engineer":
+        from providers import invoke
+        from evidence import changed_paths
+        before = fingerprint()
+        schema = json.loads(Path(__file__).with_name("result.schema.json").read_text())
+        prompt = ("You are Light's primary software engineer. Produce a code candidate or engineering "
+                  "plan for coordinator review, using only this request. No tools or file edits. "
+                  "Kernel remains untouched. Return blocked if necessary context is missing.\n" + args.task)
+        report = invoke("claude", prompt, schema)
+        report["changed_files"] = changed_paths(before, fingerprint())
+        report["passed"] = report["result"]["status"] == "completed" and not report["changed_files"]
+        directory = ROOT / "infra/agents/.runs"
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / ("engineer-" + uuid.uuid4().hex + ".json")
+        destination.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(json.dumps({"report": str(destination), **report}))
+        return 0 if report["passed"] else 1
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
     from langgraph.graph import StateGraph, START, END
